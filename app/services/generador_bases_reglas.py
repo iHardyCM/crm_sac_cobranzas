@@ -409,12 +409,14 @@ _SQL_CONDICION = {
     INNER JOIN siscob.dbo.Cliente AS cl WITH (NOLOCK) ON cl.IdCliente = cp.IdCliente
     WHERE cl.IdCartera IN ({carteras}) AND cp.FechaPago >= :hoy AND cp.FechaPago < :manana
       AND UPPER(LTRIM(RTRIM(cp.Pagado))) IN ('SI', 'S'))""",
-    # Por la cartera de cada fila enviada (BaseDetalle): cuenta también lo enviado en una base combinada
+    # Por la cartera de cada fila enviada (BaseDetalle): cuenta también lo enviado en una base combinada.
+    # Solo bases terminadas (con código): al generar, la base nueva ya tiene sus teléfonos en BaseDetalle cuando se
+    # vuelve a contar el resumen, y sin este filtro se quitaba a sí misma y quedaba en cero (corregido 28/11/2026).
     "ENVIADO_HOY": """c_ENVIADO_HOY AS (
     SELECT DISTINCT d.DNI, d.Telefono
     FROM score.BaseDetalle AS d
     INNER JOIN score.Base AS b ON b.IdBase = d.IdBase
-    WHERE d.IdCartera IN ({carteras}) AND b.FechaGeneracion >= :hoy
+    WHERE d.IdCartera IN ({carteras}) AND b.FechaGeneracion >= :hoy AND b.Codigo IS NOT NULL
       AND (b.Canal = :canal OR (:canal IN ('PRED', 'PREVIEW') AND b.Canal IN ('PRED', 'PREVIEW'))))""",
 }
 

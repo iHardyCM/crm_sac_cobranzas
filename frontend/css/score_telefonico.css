@@ -399,3 +399,7 @@ a.st-btn { display: inline-flex; align-items: center; text-decoration: none; box
 .st-rb-tabla tr.st-rb-total td { border-top: 2px solid #24466b; background: #f1f5fa; font-weight: 700; }
 .st-rb-curso { display: inline-block; padding: 0 6px; border-radius: 999px; background: #e8f1fd; color: #0a66d8; font-size: 10.5px; font-weight: 600; }
 .st-rb-alerta { display: inline-block; padding: 0 6px; border-radius: 999px; background: #fff1dc; color: #8a4b00; font-size: 10.5px; font-weight: 600; }
+
+/* Resultados en "Bases generadas" (27/11/2026) */
+#tbodyHistorico td.num small { display: block; font-size: 10.5px; color: #7d8ca0; font-weight: 400; }
+.st-historico-nota { display: block; margin-top: 8px; color: #66778b; font-size: 12px; min-height: 16px; }

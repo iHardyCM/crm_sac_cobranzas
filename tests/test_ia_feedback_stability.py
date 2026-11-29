@@ -294,7 +294,10 @@ class IaFeedbackStabilityTests(unittest.TestCase):
         self.assertEqual(estado_sgc_normalizado(data["PECN.2"]), "NO_CUMPLE")
         self.assertEqual(estado_sgc_normalizado(data["PECN.3"]), "NO_CUMPLE")
         self.assertEqual(estado_sgc_normalizado(data["PECN.4"]), "NO_CUMPLE")
-        self.assertIn("manejando", " ".join(data["PECN.4"].get("evidencia_textual") or []).lower())
+        self.assertEqual(
+            (data["PECN.4"].get("evidencia_textual"), data["PECN.4"].get("tipo_evidencia")),
+            ([], "AUSENCIA_EN_SECUENCIA"),
+        )
 
     def test_pecn_requires_cause_and_capacity_for_diagnosis_and_escalation(self):
         segmentos = [

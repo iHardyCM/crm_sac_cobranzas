@@ -64,3 +64,35 @@ def test_bases_sms_no_se_llevan_llamadas():
     exclusiva, sms = sql.split("INSERT INTO #ra")
     assert "d.Exclusiva = 1" in exclusiva and "TOP (1)" in exclusiva   # una llamada, una sola base de llamada
     assert "d.Exclusiva = 0" in sms and "GROUP BY d.IdBase" in sms       # el SMS ve lo que pasó después, sin quitarle nada a nadie
+
+
+# ------------------------------------------------------------------ resultados guardados (27/11/2026)
+from datetime import datetime
+
+
+def test_ventana_de_la_base():
+    assert r.ventana_fin(datetime(2026, 11, 26, 10, 5)) == datetime(2026, 11, 27)
+    assert r.ventana_fin(datetime(2026, 11, 26, 17, 59)) == datetime(2026, 11, 27)
+    # Desde las 18:00 la base trabaja hasta el fin del día siguiente
+    assert r.ventana_fin(datetime(2026, 11, 26, 18, 0)) == datetime(2026, 11, 28)
+
+
+def test_se_guarda_un_dia_despues_de_cerrar_la_ventana():
+    generada = datetime(2026, 11, 26, 10, 0)            # ventana hasta el 27/11 00:00
+    assert not r.listo_para_guardar(generada, datetime(2026, 11, 27, 9, 0))
+    assert r.listo_para_guardar(generada, datetime(2026, 11, 28, 0, 0))
+
+
+def test_base_sin_maquina_espera_tres_dias():
+    base = {"FechaGeneracion": datetime(2026, 11, 23, 10, 0), "SinMaquina": True}
+    assert not r.guardar_ahora(base, datetime(2026, 11, 25, 12, 0))
+    assert r.guardar_ahora(base, datetime(2026, 11, 27, 0, 0))
+    assert r.guardar_ahora({"FechaGeneracion": datetime(2026, 11, 23, 10, 0), "SinMaquina": False},
+                           datetime(2026, 11, 25, 0, 0))
+
+
+def test_normalizar_base_marca_sin_maquina_solo_en_llamadas():
+    pred = r._normalizar_base({"Canal": "PRED", "MaquinaEnVentana": 0, "MontoPdp": None, "Exclusiva": 1})
+    prev = r._normalizar_base({"Canal": "PREVIEW", "MaquinaEnVentana": 0, "MontoPdp": 10, "Exclusiva": 1})
+    assert pred["SinMaquina"] is True and pred["MontoPdp"] == 0.0
+    assert prev["SinMaquina"] is False and prev["MontoPdp"] == 10.0

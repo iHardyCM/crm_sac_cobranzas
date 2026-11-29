@@ -365,8 +365,21 @@ const EN_SAC = { campo: "EN_SAC", solo: ["SI"], opcional: true };
 const QUITAR_USUALES = [QUITAR_CONDICION, QUITAR_PDP, QUITAR_SEGUIMIENTO, EN_SAC];
 const CEF_TELEFONO = ["TITULAR", "TERCERO_ACUERDO"];   // = CEF del banco (titular o tercero con acuerdo)
 const PLANTILLAS = [
+    // Score A sin tocar (27/11/2026, Hardy): diagnóstico del 18-26/11: cuando un teléfono A va en una base de
+    // predictivo se marca el 95 %, pero el 93 % de los A no entra a ninguna base. Pensada para correrla a media mañana
+    // y otra vez a primera hora de la tarde: "ya enviado hoy" deja fuera lo que ya salió en el marcador.
     {
-        id: "CEF_MES", nombre: "Contactos del mes",
+        id: "A_PENDIENTE", grupo: "Score", nombre: "Score A sin tocar",
+        ayuda: "Teléfonos del tramo A que hoy todavía no salieron en una base del marcador (predictivo o preview). Quita lo mismo que las demás bases usuales (CEF, PDP y pago de hoy, cancelados, fallecidos, reclamos). Genérala a media mañana y otra vez a primera hora de la tarde.",
+        canal: "PRED",
+        filtros: [
+            { campo: "TRAMO", solo: ["A"] },
+            ...QUITAR_USUALES,
+        ],
+        condiciones: { ENVIADO_HOY: "QUITAR" },
+    },
+    {
+        id: "CEF_MES", grupo: "Contacto", nombre: "Contactos del mes",
         ayuda: "Clientes con CEF este mes, por los teléfonos donde fueron contacto este mes.",
         filtros: [
             { campo: "MG_CONTACTO_MES", solo: ["CEF"] },
@@ -395,7 +408,7 @@ const PLANTILLAS = [
         ],
     },
     {
-        id: "PDP_CAIDA_MES", nombre: "PDP caídas del mes",
+        id: "PDP_CAIDA_MES", grupo: "Recupero", nombre: "PDP caídas del mes",
         ayuda: "Clientes cuya última PDP de este mes venció sin pagar, por los teléfonos que fueron contacto en 6 meses. Quita a los que tienen un seguimiento vigente o de hoy.",
         filtros: [
             { campo: "ESTADO_PDP", solo: ["CAÍDA"] },
@@ -462,8 +475,12 @@ function aplicarPlantilla(id) {
             estado.desmarcados.set(campo.Codigo, new Set([...dominio].filter(v => !quedan.has(v))));
         }
     }
-    for (const [codigo, modo] of Object.entries(CONDICIONES_USUALES)) {
+    for (const [codigo, modo] of Object.entries({ ...CONDICIONES_USUALES, ...(plantilla.condiciones || {}) })) {
         if ((estado.catalogo.condiciones || []).some(c => c.Codigo === codigo)) estado.condiciones[codigo] = modo;
+    }
+    // "Ya enviado hoy" compara con el mismo canal: la plantilla propone el suyo si todavía no se eligió
+    if (plantilla.canal && !$("selCanal").value && [...$("selCanal").options].some(o => o.value === plantilla.canal)) {
+        $("selCanal").value = plantilla.canal;
     }
     document.querySelectorAll("[data-buscar-valor]").forEach(i => { i.value = ""; });
     estado.plantilla = { id, clave: null };
@@ -1495,10 +1512,46 @@ function descargarBase(idBase, nombre, formato) {
 }
 
 // ------------------------------------------------------------------ histórico
+// Resultados por base (27/11/2026, Hardy): el CRM guarda el resultado de cada base cuando su ventana cerró y pasó un
+// día (llega la máquina). Mientras tanto la base se ve "en curso" o "por calcular". La tarjeta "Rendimiento de las
+// bases" sigue siendo la vista en vivo de hoy y los últimos días.
+const guardadoResultados = {};   // idcartera -> momento del último intento de guardar (no repetir en cada recarga)
+
+function ventanaFinBase(generada) {
+    const d = new Date(generada);
+    if (Number.isNaN(d.getTime())) return null;
+    const noche = d.getHours() >= 18;
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (noche ? 2 : 1));
+}
+
+function celdasResultado(b, r) {
+    if (!r) {
+        const fin = ventanaFinBase(b.FechaGeneracion);
+        const enCurso = fin && new Date() < fin;
+        const texto = enCurso ? "en curso" : "por calcular";
+        const ayuda = enCurso ? "La ventana de la base sigue abierta: mira la tarjeta Rendimiento de las bases."
+                              : "El resultado se guarda cuando cerró la ventana y llegaron las llamadas de máquina (al día siguiente).";
+        return `<td class="num" colspan="3"><span class="st-rb-curso" title="${esc(ayuda)}">${texto}</span></td>`;
+    }
+    const sms = r.Exclusiva === false;
+    const titulo = sms ? ' title="SMS: llamadas a sus teléfonos después del envío; no se le quitan a otras bases"' : "";
+    const sinMaq = r.SinMaquina ? ` <span class="st-rb-alerta" title="SISCOB no tenía llamadas de máquina en la ventana">sin máquina</span>` : "";
+    return `<td class="num"${titulo}>${pct(r.TelMarcados, r.Telefonos)}<small>${num(r.TelMarcados)} tel.</small>${sinMaq}</td>
+        <td class="num"${titulo}><strong>${pct(r.CliCef, r.Clientes)}</strong><small>${num(r.CliCef)} cli. CEF${sms ? " *" : ""}</small></td>
+        <td class="num"${titulo}>${num(r.Pdp)}<small>S/ ${num(r.MontoPdp)}</small></td>`;
+}
+
 async function cargarHistorico() {
     const tbody = $("tbodyHistorico");
+    const nota = $("historicoNota");
+    const idcartera = estado.idcartera;
     try {
-        const { data } = await pedir(`${API}/bases?idcartera=${estado.idcartera}&dias=30`);
+        const [{ data }, res] = await Promise.all([
+            pedir(`${API}/bases?idcartera=${idcartera}&dias=30`),
+            pedir(`${API}/rendimiento/bases/resultados?idcartera=${idcartera}`).catch(() => ({ disponible: false, resultados: {}, pendientes: 0 })),
+        ]);
+        if (idcartera !== estado.idcartera) return;
+        const resultados = res.resultados || {};
         const canales = estado.catalogo?.canales || {};
         tbody.innerHTML = (data || []).length ? data.map(b => `<tr>
             <td><strong>${esc(b.Codigo)}</strong></td>
@@ -1509,14 +1562,29 @@ async function cargarHistorico() {
             <td class="num">${num(b.Clientes)}</td>
             <td class="num">${num(b.Telefonos)}</td>
             <td class="num">${num(b.Capital)}</td>
+            ${res.disponible ? celdasResultado(b, resultados[String(b.IdBase)]) : `<td class="num" colspan="3"><span class="st-rb-curso" title="Falta instalar score_telefonico_fase21_resultados_bases.sql">sin resultados</span></td>`}
             <td class="st-descargas">
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="xlsx" title="Descargar en Excel">Excel</button>
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="csv" title="Descargar CSV delimitado por comas">CSV</button>
             </td>
-        </tr>`).join("") : `<tr><td colspan="9" class="st-vacio">Todavía no hay bases generadas para esta cartera.</td></tr>`;
+        </tr>`).join("") : `<tr><td colspan="12" class="st-vacio">Todavía no hay bases generadas para esta cartera.</td></tr>`;
+        if (nota) {
+            nota.textContent = res.disponible
+                ? "Cobertura = teléfonos marcados ÷ teléfonos. CEF sobre la base = clientes con CEF ÷ clientes. * SMS: lo que pasó después del envío."
+                : "";
+        }
+        // Bases listas sin resultado: se calculan una vez en segundo plano (la primera vez puede tardar)
+        const ultimo = guardadoResultados[idcartera] || 0;
+        if (res.disponible && res.pendientes > 0 && Date.now() - ultimo > 10 * 60 * 1000) {
+            guardadoResultados[idcartera] = Date.now();
+            if (nota) nota.textContent = `Calculando el resultado de ${res.pendientes} base${res.pendientes > 1 ? "s" : ""}…`;
+            pedir(`${API}/rendimiento/bases/resultados/guardar?idcartera=${idcartera}`, { method: "POST" })
+                .then(r => { if (r.guardadas > 0 && idcartera === estado.idcartera) cargarHistorico(); else if (nota) nota.textContent = ""; })
+                .catch(error => { if (nota) nota.textContent = error.message || "No se pudo calcular el resultado de las bases."; });
+        }
     } catch (error) {
         if (error instanceof SesionInvalidaError) return;
-        tbody.innerHTML = `<tr><td colspan="9" class="st-vacio">${esc(error.message)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="st-vacio">${esc(error.message)}</td></tr>`;
     }
 }
 
@@ -1624,8 +1692,8 @@ function enlazarEventos() {
     $("btnConfirmarGenerar").addEventListener("click", generar);
     $("btnProponerNombre").addEventListener("click", proponerNombre);
     $("btnFueraSac").addEventListener("click", descargarFueraSac);
-    $("plantillas").innerHTML = `<span class="st-plantillas-titulo">Bases usuales</span>` + PLANTILLAS.map(p =>
-        (p.id === "PDP_CAIDA_MES" ? `<span class="st-plantillas-sep" aria-hidden="true"></span><span class="st-plantillas-titulo">Recupero</span>` : "")
+    $("plantillas").innerHTML = `<span class="st-plantillas-titulo">Bases usuales</span>` + PLANTILLAS.map((p, i) =>
+        (i > 0 && p.grupo && p.grupo !== PLANTILLAS[i - 1].grupo ? `<span class="st-plantillas-sep" aria-hidden="true"></span><span class="st-plantillas-titulo">${esc(p.grupo)}</span>` : "")
         + `<button type="button" class="st-plantilla" data-plantilla="${p.id}" title="${esc(p.ayuda)}" aria-pressed="false">${esc(p.nombre)}</button>`).join("")
         + `<small class="st-plantillas-nota" title="Condición SISCOB: cancelado, fallecido y reclamo. PDP: creada hoy, vigente y pagada. Seguimiento: vigente, hoy y PDP pagada. Condiciones del día: CEF de hoy y pago de hoy.">Quitan cancelados, fallecidos, reclamos, PDP (hoy, vigente, pagada), seguimiento (vigente, hoy, PDP pagada), CEF y pago de hoy; en Compartamos vigente, solo clientes en el SAC del día. Luego puedes ajustar.</small>`;
     $("plantillas").addEventListener("click", e => {

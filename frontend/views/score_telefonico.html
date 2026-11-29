@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
 
     <!-- CSS propio de la vista -->
-    <link rel="stylesheet" href="../css/score_telefonico.css?v=6c1c6e0945">
+    <link rel="stylesheet" href="../css/score_telefonico.css?v=95d055fb8c">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
 </head>
 
@@ -187,11 +187,15 @@
             <table class="st-tabla">
                 <thead>
                     <tr><th>Código</th><th>Archivo</th><th>Canal</th><th>Generada</th><th>Usuario</th>
-                        <th class="num">Clientes</th><th class="num">Teléfonos</th><th class="num">Capital</th><th></th></tr>
+                        <th class="num">Clientes</th><th class="num">Teléfonos</th><th class="num">Capital</th>
+                        <th class="num" title="Teléfonos con al menos una llamada atribuida ÷ teléfonos de la base">Cobertura</th>
+                        <th class="num" title="Clientes con CEF ÷ clientes de la base. Es la medida para comparar bases.">CEF sobre la base</th>
+                        <th class="num" title="Compromisos de pago registrados en las gestiones CEF atribuidas a la base">PDP</th><th></th></tr>
                 </thead>
                 <tbody id="tbodyHistorico"></tbody>
             </table>
         </div>
+        <small id="historicoNota" class="st-historico-nota"></small>
     </section>
 
 </main>
@@ -299,7 +303,7 @@
 <script src="../js/app_layout.js?v=a1d4837e70"></script>
 
 <!-- JS propio de la vista -->
-<script src="../js/score_telefonico.js?v=1b7d5182fb"></script>
+<script src="../js/score_telefonico.js?v=6587712c20"></script>
 
 </body>
 </html>

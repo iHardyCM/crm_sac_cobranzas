@@ -10,8 +10,8 @@ Pestañas:
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, time, timedelta
+from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy import text
 
@@ -399,24 +399,133 @@ def sql_rendimiento_bases() -> List[str]:
     ]
 
 
+ENTEROS_BASE = ("Telefonos", "Clientes", "TelMarcados", "CliMarcados", "Intentos", "IntentosHumano", "IntentosMaquina",
+                "TelCef", "CliCef", "Pdp", "CliPdp", "MaquinaEnVentana")
+
+
+def _normalizar_base(d: Dict[str, Any]) -> Dict[str, Any]:
+    for k in ENTEROS_BASE + ("EnCurso", "Exclusiva"):
+        if k in d:
+            d[k] = int(d[k] or 0)
+    d["MontoPdp"] = float(d["MontoPdp"]) if d.get("MontoPdp") is not None else 0.0
+    d["Exclusiva"] = bool(d.get("Exclusiva"))
+    d["SinMaquina"] = d.get("Canal") in ("PRED", "IVR") and d.get("MaquinaEnVentana") == 0   # el preview lo marca el asesor
+    return d
+
+
+def _calcular_bases(conn, idcartera: int, desde: date) -> List[Dict[str, Any]]:
+    """Rendimiento de todas las bases de la cartera generadas desde «desde» (una fila por base)."""
+    sentencias = sql_rendimiento_bases()
+    for sql in sentencias[:-1]:
+        conn.execute(text(sql), {"id": idcartera, "desde": desde})
+    return [_normalizar_base(dict(f)) for f in conn.execute(text(sentencias[-1])).mappings().all()]
+
+
 def rendimiento_bases(idcartera: int, dias: int = 3) -> Dict[str, Any]:
     if dias not in DIAS_RENDIMIENTO_BASES:
         raise ConsultaInvalida("El periodo debe ser 1, 3 o 7 días.")
     desde = date.today() - timedelta(days=dias - 1)
-    sentencias = sql_rendimiento_bases()
     with engine_siscob.connect() as conn:
-        for sql in sentencias[:-1]:
-            conn.execute(text(sql), {"id": idcartera, "desde": desde})
-        filas = conn.execute(text(sentencias[-1])).mappings().all()
-    datos = []
-    for f in filas:
-        d = dict(f)
-        for k in ("Telefonos", "Clientes", "TelMarcados", "CliMarcados", "Intentos", "IntentosHumano", "IntentosMaquina",
-                  "TelCef", "CliCef", "Pdp", "CliPdp", "MaquinaEnVentana", "EnCurso", "Exclusiva"):
-            d[k] = int(d[k] or 0)
-        d["MontoPdp"] = float(d["MontoPdp"]) if d["MontoPdp"] is not None else 0.0
-        d["Exclusiva"] = bool(d["Exclusiva"])
-        d["SinMaquina"] = d["Canal"] in ("PRED", "IVR") and d["MaquinaEnVentana"] == 0   # el preview lo marca el asesor
-        datos.append(d)
+        datos = _calcular_bases(conn, idcartera, desde)
     return {"idcartera": idcartera, "dias": dias, "desde": desde.isoformat(), "hora_noche": HORA_BASE_NOCHE,
             "bases": datos}
+
+
+# ------------------------------------------------------------------ resultados guardados (27/11/2026)
+# Hardy: la tabla "Bases generadas" (30 días) debe mostrar el resultado de cada base. Calcular 30 días en cada clic
+# es caro, así que el resultado se guarda una vez en score.BaseRendimiento cuando la base ya no puede cambiar:
+# su ventana cerró y pasó un día más (la máquina del día llega a la copia local recién al día siguiente).
+# Si una base de predictivo o IVR no tiene ninguna llamada de máquina en su ventana, se espera hasta 3 días por si
+# la copia llega tarde (como el 23/11); después se guarda igual, marcada "sin máquina".
+DIAS_RESULTADOS = 30
+ESPERA_MAQUINA = timedelta(days=1)
+ESPERA_SIN_MAQUINA = timedelta(days=3)
+REGLA_ATRIBUCION = "2026-11-26"   # SMS no exclusivas (26/11); cambiarla obliga a recalcular
+TABLA_RESULTADOS = "score.BaseRendimiento"
+CAMPOS_RESULTADO = ENTEROS_BASE + ("MontoPdp",)
+
+
+def ventana_fin(generada: datetime) -> datetime:
+    """Fin de la ventana de una base: fin del día; si se generó desde las 18:00, fin del día siguiente."""
+    hora_noche = time.fromisoformat(HORA_BASE_NOCHE)
+    dias = 2 if generada.time() >= hora_noche else 1
+    return datetime.combine(generada.date() + timedelta(days=dias), time.min)
+
+
+def listo_para_guardar(generada: datetime, ahora: datetime) -> bool:
+    return ahora >= ventana_fin(generada) + ESPERA_MAQUINA
+
+
+def guardar_ahora(base: Dict[str, Any], ahora: datetime) -> bool:
+    """Una base calculada se guarda salvo que sea de llamada, no tenga máquina y todavía pueda llegar la copia."""
+    if not base.get("SinMaquina"):
+        return True
+    return ahora >= ventana_fin(base["FechaGeneracion"]) + ESPERA_SIN_MAQUINA
+
+
+def _hay_tabla_resultados(conn) -> bool:
+    return conn.execute(text(f"SELECT OBJECT_ID('{TABLA_RESULTADOS}')")).scalar() is not None
+
+
+def _candidatas(conn, idcartera: int, desde: datetime) -> List[Dict[str, Any]]:
+    return [dict(f) for f in conn.execute(text(f"""
+        SELECT b.IdBase, b.Canal, b.FechaGeneracion
+        FROM score.Base AS b
+        WHERE b.IdCartera = :id AND b.Codigo IS NOT NULL AND b.FechaGeneracion >= :desde
+          AND NOT EXISTS (SELECT 1 FROM {TABLA_RESULTADOS} AS r WHERE r.IdBase = b.IdBase)
+    """), {"id": idcartera, "desde": desde}).mappings().all()]
+
+
+def resultados_guardados(idcartera: int, ahora: Optional[datetime] = None) -> Dict[str, Any]:
+    """Resultados guardados de las bases de los últimos 30 días y cuántas esperan su cálculo."""
+    ahora = ahora or datetime.now()
+    desde = datetime.combine(date.today() - timedelta(days=DIAS_RESULTADOS - 1), time.min)
+    with engine_siscob.connect() as conn:
+        if not _hay_tabla_resultados(conn):
+            return {"disponible": False, "resultados": {}, "pendientes": 0}
+        filas = conn.execute(text(f"""
+            SELECT r.IdBase, {", ".join("r." + c for c in CAMPOS_RESULTADO)}, r.Exclusiva, r.FechaCalculo, b.Canal
+            FROM {TABLA_RESULTADOS} AS r INNER JOIN score.Base AS b ON b.IdBase = r.IdBase
+            WHERE b.IdCartera = :id AND b.FechaGeneracion >= :desde
+        """), {"id": idcartera, "desde": desde}).mappings().all()
+        pendientes = [c for c in _candidatas(conn, idcartera, desde) if listo_para_guardar(c["FechaGeneracion"], ahora)]
+    resultados = {}
+    for f in filas:
+        d = _normalizar_base(dict(f))
+        d["FechaCalculo"] = f["FechaCalculo"].isoformat() if f["FechaCalculo"] else None
+        resultados[str(d["IdBase"])] = d
+    return {"disponible": True, "resultados": resultados, "pendientes": len(pendientes)}
+
+
+def guardar_resultados(idcartera: int, ahora: Optional[datetime] = None) -> Dict[str, Any]:
+    """Calcula y guarda las bases listas que todavía no tienen resultado. Devuelve lo mismo que resultados_guardados
+    más cuántas se guardaron en esta llamada."""
+    ahora = ahora or datetime.now()
+    desde = datetime.combine(date.today() - timedelta(days=DIAS_RESULTADOS - 1), time.min)
+    guardadas = 0
+    with engine_siscob.connect() as conn:
+        if not _hay_tabla_resultados(conn):
+            raise ConsultaInvalida("Falta instalar score_telefonico_fase21_resultados_bases.sql en CobAuto.")
+        listas = {c["IdBase"]: c for c in _candidatas(conn, idcartera, desde)
+                  if listo_para_guardar(c["FechaGeneracion"], ahora)}
+        calculadas: List[Dict[str, Any]] = []
+        if listas:
+            # Un día antes: las bases de la noche anterior compiten por las llamadas de ese día.
+            desde_calculo = min(c["FechaGeneracion"] for c in listas.values()).date() - timedelta(days=1)
+            calculadas = [b for b in _calcular_bases(conn, idcartera, desde_calculo)
+                          if b["IdBase"] in listas and guardar_ahora(b, ahora)]
+    if calculadas:
+        columnas = ", ".join(CAMPOS_RESULTADO)
+        valores = ", ".join(":" + c for c in CAMPOS_RESULTADO)
+        with engine_siscob.begin() as conn:
+            for b in calculadas:
+                r = conn.execute(text(f"""
+                    INSERT INTO {TABLA_RESULTADOS} (IdBase, {columnas}, Exclusiva, VentanaFin, Regla)
+                    SELECT :IdBase, {valores}, :Exclusiva, :VentanaFin, :Regla
+                    WHERE NOT EXISTS (SELECT 1 FROM {TABLA_RESULTADOS} WHERE IdBase = :IdBase)
+                """), {**{c: b[c] for c in CAMPOS_RESULTADO}, "IdBase": b["IdBase"], "Exclusiva": 1 if b["Exclusiva"] else 0,
+                       "VentanaFin": b["VentanaFin"], "Regla": REGLA_ATRIBUCION})
+                guardadas += max(int(r.rowcount or 0), 0)
+    salida = resultados_guardados(idcartera, ahora)
+    salida["guardadas"] = guardadas
+    return salida

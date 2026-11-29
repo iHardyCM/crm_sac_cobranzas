@@ -381,3 +381,9 @@ def test_zonas_restringidas_paso_forzado():
     assert [p[0] for p in con.pasos] == ["Sin descartados", "Sin zona restringida"]
     assert "score.vw_ClienteZonaRestringida" in r.sql_donde(con)
     assert len(con.campos_paso) == len(con.pasos)
+
+
+def test_enviado_hoy_no_cuenta_la_base_que_se_esta_generando():
+    # Al generar, el resumen se vuelve a contar después de guardar BaseDetalle; la base nueva aún no tiene código
+    # y no debe quitarse a sí misma (28/11/2026: "Score A sin tocar" salía con 0 teléfonos).
+    assert "b.Codigo IS NOT NULL" in r._SQL_CONDICION["ENVIADO_HOY"]

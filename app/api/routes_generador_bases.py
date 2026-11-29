@@ -215,6 +215,28 @@ async def rendimiento_bases(idcartera: int = Query(..., gt=0), dias: int = Query
         raise _error("rendimiento de las bases", usuario)
 
 
+@router.get("/rendimiento/bases/resultados")
+async def resultados_bases(idcartera: int = Query(..., gt=0), usuario: Dict = Usuario):
+    """Resultados guardados de las bases de los últimos 30 días (para la tabla "Bases generadas")."""
+    await _exigir_cartera(usuario, idcartera)
+    try:
+        return await run_in_threadpool(rendimiento_servicio.resultados_guardados, idcartera)
+    except Exception:
+        raise _error("resultados de las bases", usuario)
+
+
+@router.post("/rendimiento/bases/resultados/guardar")
+async def guardar_resultados_bases(idcartera: int = Query(..., gt=0), usuario: Dict = Usuario):
+    """Calcula y guarda los resultados de las bases cuya ventana ya cerró. La primera vez puede tardar."""
+    await _exigir_cartera(usuario, idcartera)
+    try:
+        return await run_in_threadpool(rendimiento_servicio.guardar_resultados, idcartera)
+    except rendimiento_servicio.ConsultaInvalida as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception:
+        raise _error("guardar resultados de las bases", usuario)
+
+
 @router.post("/rendimiento/cobertura")
 async def rendimiento_cobertura(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
     """Cobertura del periodo por tramo: teléfonos distintos y cuántos recibieron al menos una llamada.
