@@ -234,6 +234,20 @@ const casos = {
             && b.headers.get("Content-Type") === "application/json";
     },
 
+    async planes_mejora_carga_con_bearer() {
+        const e = crearEntorno({
+            storage: { access_token: "tok" },
+            rutas: { "/planes-mejora": respuesta(200, { regla: {}, data: [{ id_plan: 7 }] }) },
+        });
+        cargar(e, "frontend/js/session.js", "frontend/js/ia_feedback.js", "frontend/js/ia_feedback_vistas.js");
+        await e.contexto.cargarPlanesV2();
+        const planes = vm.runInContext("planesV2", e.contexto);
+        return e.llamadas.length === 1
+            && e.llamadas[0].url.endsWith("/planes-mejora")
+            && e.llamadas[0].authorization === "Bearer tok"
+            && planes.cargado && planes.data.length === 1 && planes.data[0].id_plan === 7;
+    },
+
     async fetch_ia_401_cierra_sesion() {
         const e = crearEntorno({
             storage: { access_token: "tok", dni: "22222222" },

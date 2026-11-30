@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+
+from app.core.auth_dependencies import requiere_clave_definitiva
+from app.core.permisos_vistas import exigir_vista
 
 from app.services.planes_mejora_service import REGLA, cerrar_plan, crear_plan, listar_planes
 
@@ -6,7 +9,12 @@ router = APIRouter()
 
 
 @router.get("")
-def planes_listar(estado: str | None = Query(default=None), agente: str | None = Query(default=None)):
+def planes_listar(
+    estado: str | None = Query(default=None),
+    agente: str | None = Query(default=None),
+    usuario: dict = Depends(requiere_clave_definitiva),
+):
+    exigir_vista(usuario, "ia_feedback")
     try:
         return {"regla": REGLA, "data": listar_planes(estado=estado, agente=agente)}
     except Exception as exc:

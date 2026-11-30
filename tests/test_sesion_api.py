@@ -41,7 +41,7 @@ def _rutas_api():
 
 
 def _es_vista(path):
-    return path.rstrip("/").count("/") == 1
+    return path != "/planes-mejora" and path.rstrip("/").count("/") == 1
 
 
 class SesionApiTests(unittest.TestCase):
@@ -74,7 +74,7 @@ class SesionApiTests(unittest.TestCase):
 
     def test_paginas_html_siguen_abiertas(self):
         for prefijo in ["/control-horario", "/corporativo", "/documentos", "/importacion", "/metas",
-                        "/pagos", "/canales", "/susurro-ia", "/planes-mejora",
+                        "/pagos", "/canales", "/susurro-ia",
                         "/admin-metas-agentes", "/admin-pautas-evaluacion", "/admin-supervisores"]:
             if not any(p == prefijo for _, p in _rutas_api()):
                 continue  # el modulo no publica pagina HTML
@@ -114,6 +114,32 @@ class SesionApiTests(unittest.TestCase):
             resp = self._llamar("GET", "/control-horario/resumen", self._headers())
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"ok": 1})
+
+    def test_planes_mejora_exige_sesion_y_vista(self):
+        from app.api import routes_planes_mejora
+
+        sin_token = self.client.get("/planes-mejora")
+        self.assertEqual(sin_token.status_code, 401)
+
+        p = self._parches()
+        with p[0], p[1], p[2], \
+             patch.object(permisos_vistas, "permisos_efectivos", return_value={"ia_feedback": False}), \
+             patch.object(routes_planes_mejora, "listar_planes") as listar:
+            sin_vista = self.client.get("/planes-mejora", headers=self._headers())
+        self.assertEqual(sin_vista.status_code, 403)
+        self.assertEqual(sin_vista.headers.get("X-CRM-Codigo-Error"), "ACCESO_DENEGADO")
+        listar.assert_not_called()
+
+        p = self._parches()
+        with p[0], p[1], p[2], \
+             patch.object(permisos_vistas, "permisos_efectivos", return_value={"ia_feedback": True}), \
+             patch.object(routes_planes_mejora, "listar_planes", return_value=[]) as listar:
+            con_vista = self.client.get(
+                "/planes-mejora?estado=ACTIVO&agente=ANA", headers=self._headers(),
+            )
+        self.assertEqual(con_vista.status_code, 200)
+        self.assertEqual(con_vista.json()["data"], [])
+        listar.assert_called_once_with(estado="ACTIVO", agente="ANA")
 
     def test_mantenedor_supervisores_rechaza_a_agente(self):
         p = self._parches()

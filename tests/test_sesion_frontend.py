@@ -25,6 +25,7 @@ CASOS_ESPERADOS = {
     "me_403_cambio_obligatorio_va_a_cambiar_clave",
     "pagina_ia_no_carga_datos_si_me_falla",
     "fetch_ia_agrega_bearer_y_respeta_headers_y_formdata",
+    "planes_mejora_carga_con_bearer",
     "fetch_ia_401_cierra_sesion",
     "fetch_ia_403_cambio_obligatorio_redirige",
     "fetch_ia_otro_403_no_redirige",

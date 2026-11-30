@@ -4,7 +4,7 @@ from openai import OpenAI
 import os
 
 # Ruta raíz del proyecto: CRM_SAC_COBRANZAS
-BASE_DIR = Path(__file__).resolve().parents[2]
+BASE_DIR = Path(__file__).resolve().parents[1]
 
 # Cargar .env desde la raíz
 load_dotenv(BASE_DIR / ".env")
