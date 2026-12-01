@@ -1571,6 +1571,7 @@ async function generar() {
 const AYUDA_FORMATO = {
     base: "Se guarda la receta y cada teléfono que sale. El archivo lleva el código de la base al final del nombre: con él se mide su rendimiento.",
     xlsx: "Excel: código de la base, cartera, posición, DNI, IdCliente (SISCOB), teléfono, orden en el cliente, score y tramo.",
+    marcador: "Excel de predictivo/preview: documento, IdCliente, teléfono, capital, campaña y rango de campaña del cliente, score y tramo (para ordenar por monto). La campaña sale vacía si el cliente no está en la asignación.",
     csv: "CSV para el marcador: IDCLIENTE y TELEFONO.",
     sms: "Excel SMS (formato MOWA): numero, mensaje (vacío) y dni para subir; capital, deuda total y campañas para armar el texto. Una fila por teléfono, con los montos del cliente.",
     ops: "Excel SMS con operaciones: una fila por teléfono y por operación del cliente, con los montos de cada operación y el número de operación.",
@@ -1596,7 +1597,7 @@ function ayudaFormato() {
     if (!caja) return;
     const v = $("selFormatoArchivo").value;
     const detalle = v === "csv" ? AYUDA_FORMATO.csv : v === "xlsx_ops" ? AYUDA_FORMATO.ops
-        : (smsMowa() ? AYUDA_FORMATO.sms : AYUDA_FORMATO.xlsx);
+        : (smsMowa() ? AYUDA_FORMATO.sms : ["PRED", "PREVIEW"].includes($("selCanal").value) ? AYUDA_FORMATO.marcador : AYUDA_FORMATO.xlsx);
     caja.textContent = `${AYUDA_FORMATO.base} ${detalle}`;
 }
 
@@ -1634,13 +1635,14 @@ function celdasResultado(b, r) {
         const texto = enCurso ? "en curso" : "por calcular";
         const ayuda = enCurso ? "La ventana de la base sigue abierta: mira la tarjeta Rendimiento de las bases."
                               : "El resultado se guarda cuando cerró la ventana y llegaron las llamadas de máquina (al día siguiente).";
-        return `<td class="num" colspan="3"><span class="st-rb-curso" title="${esc(ayuda)}">${texto}</span></td>`;
+        return `<td class="num" colspan="4"><span class="st-rb-curso" title="${esc(ayuda)}">${texto}</span></td>`;
     }
     const sms = r.Exclusiva === false;
     const titulo = sms ? ' title="SMS: llamadas a sus teléfonos después del envío; no se le quitan a otras bases"' : "";
     const sinMaq = r.SinMaquina ? ` <span class="st-rb-alerta" title="SISCOB no tenía llamadas de máquina en la ventana">sin máquina</span>` : "";
     return `<td class="num"${titulo}>${pct(r.TelMarcados, r.Telefonos)}<small>${num(r.TelMarcados)} tel.</small>${sinMaq}</td>
         <td class="num"${titulo}><strong>${pct(r.CliCef, r.Clientes)}</strong><small>${num(r.CliCef)} cli. CEF${sms ? " *" : ""}</small></td>
+        <td class="num"${titulo}>${pct(r.CliMarcados - r.CliCef, r.CliMarcados)}<small>${num(r.CliMarcados - r.CliCef)} de ${num(r.CliMarcados)} cli.</small></td>
         <td class="num"${titulo}>${num(r.Pdp)}<small>S/ ${num(r.MontoPdp)}</small></td>`;
 }
 
@@ -1665,17 +1667,17 @@ async function cargarHistorico() {
             <td class="num">${num(b.Clientes)}</td>
             <td class="num">${num(b.Telefonos)}</td>
             <td class="num">${num(b.Capital)}</td>
-            ${res.disponible ? celdasResultado(b, resultados[String(b.IdBase)]) : `<td class="num" colspan="3"><span class="st-rb-curso" title="Falta instalar score_telefonico_fase21_resultados_bases.sql">sin resultados</span></td>`}
+            ${res.disponible ? celdasResultado(b, resultados[String(b.IdBase)]) : `<td class="num" colspan="4"><span class="st-rb-curso" title="Falta instalar score_telefonico_fase21_resultados_bases.sql">sin resultados</span></td>`}
             <td class="st-descargas">
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="xlsx" title="Descargar en Excel">Excel</button>
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="csv" title="Descargar CSV delimitado por comas">CSV</button>
                 <button type="button" class="st-btn sm" data-usar-receta="${esc(b.IdBase)}" title="Cargar en el generador los mismos filtros con que se creó esta base">Usar filtros</button>
                 ${b.ConOperaciones ? `<button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="xlsx" data-operaciones="1" title="Excel MOWA con una fila por teléfono y operación, con los montos de cada operación">Excel con operaciones</button>` : ""}
             </td>
-        </tr>`).join("") : `<tr><td colspan="12" class="st-vacio">Todavía no hay bases generadas para esta cartera.</td></tr>`;
+        </tr>`).join("") : `<tr><td colspan="13" class="st-vacio">Todavía no hay bases generadas para esta cartera.</td></tr>`;
         if (nota) {
             nota.textContent = res.disponible
-                ? "Cobertura = teléfonos marcados ÷ teléfonos. CEF sobre la base = clientes con CEF ÷ clientes. * SMS: lo que pasó después del envío."
+                ? "Cobertura = teléfonos marcados ÷ teléfonos. CEF sobre la base = clientes con CEF ÷ clientes. % NOC = clientes marcados sin CEF ÷ clientes marcados. * SMS: lo que pasó después del envío."
                 : "";
         }
         // Bases listas sin resultado: se calculan una vez en segundo plano (la primera vez puede tardar)
@@ -1689,7 +1691,7 @@ async function cargarHistorico() {
         }
     } catch (error) {
         if (error instanceof SesionInvalidaError) return;
-        tbody.innerHTML = `<tr><td colspan="12" class="st-vacio">${esc(error.message)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="13" class="st-vacio">${esc(error.message)}</td></tr>`;
     }
 }
 
@@ -1742,6 +1744,7 @@ async function calcularRendimientoBases() {
                 <td class="num">${num(b.CliMarcados)}</td>
                 <td class="num ${total ? "" : claseVs(con, refCon, b.CliMarcados)}"><strong>${pc(con)}</strong><small>${num(b.CliCef)} cli. CEF</small></td>
                 <td class="num ${total ? "" : claseVs(tel, refTel, b.TelMarcados)}">${pc(tel)}<small>${num(b.TelCef)} tel. CEF</small></td>
+                <td class="num">${pc(p(b.CliMarcados - b.CliCef, b.CliMarcados))}<small>${num(b.CliMarcados - b.CliCef)} cli.</small></td>
                 <td class="num">${num(b.Pdp)}<small>S/ ${num(b.MontoPdp)}</small></td>
             </tr>`;
         };
@@ -1752,6 +1755,7 @@ async function calcularRendimientoBases() {
                 <th class="num">Intentos</th><th class="num">Clientes marcados</th>
                 <th class="num" title="Clientes con CEF ÷ clientes marcados. Sube mucho si aún no llegan las llamadas de máquina (solo cuenta las del asesor).">Contacto</th>
                 <th class="num" title="Teléfonos con CEF ÷ teléfonos marcados">CEF por teléfono</th>
+                <th class="num" title="Clientes marcados sin ningún CEF en la ventana ÷ clientes marcados (incluye CNE). Es 100 % menos Contacto.">% NOC</th>
                 <th class="num" title="Compromisos de pago registrados en las gestiones CEF atribuidas">PDP</th></tr></thead>
             <tbody>${bases.map(b => fila(b)).join("")}${exclusivas.length ? fila(t, true) : ""}</tbody>`;
         if (bases.some(b => b.SinMaquina)) {

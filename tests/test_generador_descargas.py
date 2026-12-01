@@ -100,7 +100,8 @@ def test_exportar_base_usa_mowa_solo_en_sms_de_carteras_con_proveedor(monkeypatc
     assert s.exportar_base(9, "xlsx") == b"MOWA"
     assert s.exportar_base(9, "csv").decode("utf-8") == "IDCLIENTE,TELEFONO\r\n5,987654321\r\n"   # CSV no cambia
 
-    monkeypatch.setattr(s, "obtener_base", lambda _i: {"Codigo": "B9", "Canal": "PRED", "IdCartera": 112})
+    # IVR conserva el Excel de revisión (su formato está pendiente, D2); predictivo y preview van al de marcador
+    monkeypatch.setattr(s, "obtener_base", lambda _i: {"Codigo": "B9", "Canal": "IVR", "IdCartera": 112})
     _, filas, _ = _leer(s.exportar_base(9, "xlsx"))
     assert filas[0] == s.COLUMNAS_ARCHIVO
 
@@ -175,3 +176,104 @@ def test_mora_cliente_para_el_cliente_y_mora_del_prestamo_por_operacion():
     assert (cli["campania"], cli["alterna"]) == (Decimal("500"), Decimal("300"))          # 1000 × (1.20−0.70), × (1−0.70)
     op = cli["detalle"][0]
     assert (op["campania"], op["alterna"]) == (Decimal("600"), Decimal("400"))            # 1000 × (1.20−0.60), × (1−0.60)
+
+
+# ---------------------------------------------------------------- Excel de marcador (01/12/2026)
+def test_interbank_cascada_maximo_optimo_capital():
+    assert d.campania_cuenta_interbank({"IMPORTE_CANCELACION_MAXIMO": "500", "IMPORTE_CANCELACION_OPTIMO": 700,
+                                        "CAPITAL": 900})["campania"] == Decimal("500")
+    assert d.campania_cuenta_interbank({"IMPORTE_CANCELACION_MAXIMO": None, "IMPORTE_CANCELACION_OPTIMO": 700,
+                                        "CAPITAL": 900})["fuente"] == "OPTIMO"
+    assert d.campania_cuenta_interbank({"IMPORTE_CANCELACION_MAXIMO": 0, "IMPORTE_CANCELACION_OPTIMO": "",
+                                        "CAPITAL": 900})["fuente"] == "CAPITAL"
+
+
+def test_interbank_suma_cuentas_y_vacia_si_una_cuenta_tiene_dos_montos():
+    filas = [
+        {"NRO_DOCUMENTO": "08139483", "CJ": "A1", "CAPITAL": 100, "DEUDA_TOTAL": 150,
+         "IMPORTE_CANCELACION_MAXIMO": 60, "IMPORTE_CANCELACION_OPTIMO": 80},
+        {"NRO_DOCUMENTO": "8139483", "CJ": "A2", "CAPITAL": 200, "DEUDA_TOTAL": 250,
+         "IMPORTE_CANCELACION_MAXIMO": None, "IMPORTE_CANCELACION_OPTIMO": 120},
+        {"NRO_DOCUMENTO": "11111111", "CJ": "B1", "CAPITAL": 100, "DEUDA_TOTAL": 100,
+         "IMPORTE_CANCELACION_MAXIMO": 50, "IMPORTE_CANCELACION_OPTIMO": None},
+        {"NRO_DOCUMENTO": "11111111", "CJ": "B1", "CAPITAL": 110, "DEUDA_TOTAL": 100,
+         "IMPORTE_CANCELACION_MAXIMO": 55, "IMPORTE_CANCELACION_OPTIMO": None},
+    ]
+    m = d.agrupar_interbank(filas)
+    assert m["8139483"]["campania"] == Decimal("180")
+    assert m["11111111"]["campania"] is None
+
+
+def test_filas_marcador_capital_campania_por_cartera():
+    base = [
+        {"Posicion": 1, "IdCartera": 117, "DNI": "08139483", "IdCliente": 7, "Telefono": "950752807",
+         "Score": 84, "Tramo": "A", "Capital": Decimal("300")},
+        {"Posicion": 2, "IdCartera": 148, "DNI": "222", "IdCliente": 8, "Telefono": "999999999",
+         "Score": 70, "Tramo": "B", "Capital": Decimal("1000")},
+        {"Posicion": 3, "IdCartera": 124, "DNI": "333", "IdCliente": 9, "Telefono": "988888888",
+         "Score": 60, "Tramo": "C", "Capital": Decimal("400")},
+        {"Posicion": 4, "IdCartera": 117, "DNI": "444", "IdCliente": 10, "Telefono": "977777777",
+         "Score": 50, "Tramo": "D", "Capital": None},
+    ]
+    filas = d.armar_filas_marcador(base, {117: {"8139483": {"campania": Decimal("180")}}, 124: {}})
+    assert filas[0] == ["08139483", 7, "950752807", 300.0, 180.0, "0 – 499.99", 84, "A"]
+    assert filas[1][3:6] == [1000.0, 500.0, "500 – 999.99"]   # 148: 50 % del capital
+    assert filas[2][3:6] == [400.0, None, None]               # 124 sin fila en la asignación → vacía
+    assert filas[3][3:6] == [None, None, None]                # sin capital ni asignación: vacíos, nunca 0
+    libro = load_workbook(io.BytesIO(d.libro_marcador(filas)))
+    hoja = libro["BASE"]
+    assert [c.value for c in hoja[1]] == d.COLUMNAS_MARCADOR
+    assert hoja["A2"].value == "08139483" and hoja["C2"].value == "950752807"
+
+
+def test_exportar_base_usa_marcador_en_predictivo_y_preview(monkeypatch):
+    llamadas = []
+    for canal in ("PRED", "PREVIEW"):
+        monkeypatch.setattr(s, "obtener_base", lambda i, c=canal: {"Canal": c, "IdCartera": 117, "Codigo": "B1"})
+        monkeypatch.setattr(d, "exportar_marcador_xlsx", lambda i: llamadas.append(i) or b"x")
+        assert s.exportar_base(5, "xlsx") == b"x"
+    assert llamadas == [5, 5]
+    monkeypatch.setattr(s, "obtener_base", lambda i: {"Canal": "PRED", "IdCartera": 117, "Codigo": "B1"})
+    monkeypatch.setattr(s, "_filas_archivo", lambda i, c: [["B1", 117, 1, "1", 2, "999999999", 1, 80, "A"]])
+    assert s.exportar_base(5, "csv").startswith(b"IDCLIENTE,TELEFONO")    # el CSV del marcador no cambia
+
+
+def test_campania_castigo_sip_e_ibk_propia():
+    assert d.campania_cuenta_castigo({"SdoCap": 1000, "Porcent_Camp": "0.40"})["campania"] == Decimal("600.00")
+    assert d.campania_cuenta_castigo({"SdoCap": 1000, "Porcent_Camp": None})["fuente"] == "CAPITAL"
+    assert d.campania_cuenta_castigo({"SdoCap": None, "Porcent_Camp": 0.4})["campania"] is None
+    sip = d.campania_cuenta_sip
+    assert sip({"LTD_PLUS": 300, "LTD_ESPECIAL_FERIA": 350, "LTD": 400})["fuente"] == "LTD_PLUS"
+    assert sip({"LTD_PLUS": 0, "LTD_ESPECIAL_FERIA": 350, "LTD": 400})["fuente"] == "LTD_ESPECIAL_FERIA"
+    assert sip({"LTD_PLUS": None, "LTD_ESPECIAL_FERIA": None, "LTD": 400})["campania"] == Decimal("400")
+    assert sip({"LTD_PLUS": None, "LTD_ESPECIAL_FERIA": None, "LTD": None})["campania"] is None
+    assert d.campania_cuenta_ibk_propia({"IMPORTE_CANCELACION": 250, "CAPITAL": 900})["campania"] == Decimal("250")
+    assert d.campania_cuenta_ibk_propia({"IMPORTE_CANCELACION": None, "CAPITAL": 900})["fuente"] == "CAPITAL"
+
+
+def test_rango_campania_usa_la_escala_de_capital():
+    assert d.rango_soles(Decimal("499.99")) == "0 – 499.99"
+    assert d.rango_soles(Decimal("500")) == "500 – 999.99"
+    assert d.rango_soles(Decimal("25000")) == "20,000+"
+    assert d.rango_soles(None) is None
+
+
+def test_fuente_que_falla_deja_la_campania_vacia(monkeypatch):
+    class Conn:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a, **k):
+            class R:
+                def mappings(self_inner):
+                    class M:
+                        def all(self_m): return [{"Posicion": 1, "IdCartera": 132, "DNI": "1", "IdCliente": 2,
+                                                  "Telefono": "999999999", "Score": 80, "Tramo": "A", "Capital": 100}]
+                    return M()
+            return R()
+    class Motor:
+        def connect(self): return Conn()
+    monkeypatch.setattr(d, "engine_siscob", Motor())
+    def falla(conn): raise RuntimeError("Invalid column name")
+    monkeypatch.setitem(d.CAMPANIA_MARCADOR, 132, {"fuente": falla})
+    hoja = load_workbook(io.BytesIO(d.exportar_marcador_xlsx(1)))["BASE"]
+    assert [c.value for c in hoja[2]][3:6] == [100, None, None]

@@ -17,6 +17,7 @@ Nombre: retirado el 01/12/2026 a pedido de Hardy hasta tener la estructura (prim
 from __future__ import annotations
 
 import io
+import logging
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any, Callable, Dict, List, Optional
 
@@ -25,6 +26,8 @@ from openpyxl.cell import WriteOnlyCell
 from sqlalchemy import text
 
 from app.core.db_siscob import engine_siscob
+
+logger = logging.getLogger(__name__)
 
 COLUMNAS_SMS = ["numero", "mensaje", "dni", "capital", "deuda_total"]
 COLUMNA_OPERACION = "nro_operacion"
@@ -214,3 +217,218 @@ def exportar_sms_xlsx(id_base: int, idcartera: int, con_operaciones: bool = Fals
         montos = montos_de(conn)
     filas = armar_filas_sms(filas_base, montos, bool(proveedor.get("alterna")), con_operaciones)
     return libro_sms(filas, columnas_sms(idcartera, con_operaciones), con_operaciones)
+
+
+# ================================================================ Excel de marcador (predictivo y preview)
+# Pedido de Hardy (29/11 y 01/12/2026): «documento, idcliente, telefono, capital/campaña, score y tramo», para poder
+# ordenar por monto. Capital y campaña van en dos columnas (D3 sin respuesta: dos columnas permiten ordenar por
+# cualquiera de las dos). Una fila por teléfono, en el orden de la base; los montos son del cliente.
+# - CAPITAL: el capital del cliente en el universo del score (score.vw_BaseTrabajo), el mismo que suma la columna
+#   Capital del histórico. Se lee al descargar: en una base antigua es el capital de hoy, no el del día de generación.
+# - CAMPAÑA: según la cartera (adenda 5.1). Carteras sin regla implementada: columna vacía (nunca se inventa).
+CANALES_MARCADOR_XLSX = ("PRED", "PREVIEW")
+COLUMNAS_MARCADOR = ["DOCUMENTO", "IDCLIENTE", "TELEFONO", "CAPITAL", "CAMPAÑA", "RANGO_CAMPAÑA", "SCORE", "TRAMO"]
+
+SQL_FILAS_MARCADOR = """
+    WITH cli AS (
+        SELECT DISTINCT IdCartera, DNI FROM score.BaseDetalle WHERE IdBase = :id
+    ), cap AS (
+        SELECT t.IdCartera, t.DNI, MAX(t.Capital) AS Capital
+        FROM score.vw_BaseTrabajo AS t
+        INNER JOIN cli ON cli.IdCartera = t.IdCartera AND cli.DNI = t.DNI
+        GROUP BY t.IdCartera, t.DNI
+    )
+    SELECT d.Posicion, d.IdCartera, d.DNI, COALESCE(d.IdCliente, u.IdCliente) AS IdCliente, d.Telefono,
+           d.Score, d.Tramo, cap.Capital
+    FROM score.BaseDetalle AS d
+    LEFT JOIN score.TelefonoUniverso AS u
+           ON u.IdCartera = d.IdCartera AND u.DNI = d.DNI AND u.Telefono = d.Telefono
+    LEFT JOIN cap ON cap.IdCartera = d.IdCartera AND cap.DNI = d.DNI
+    WHERE d.IdBase = :id
+    ORDER BY d.Posicion
+"""
+
+# ---------------------------------------------------------------- campaña por cuenta (asignación de Desarrollo)
+# Reglas de Hardy (30/11 y 01/12/2026). Cada fuente da una fila por cuenta u operación; la campaña del cliente es la
+# suma de sus cuentas. Un importe vacío, 0 o negativo no cuenta y se pasa al siguiente de la cascada (como Documentos).
+# Si una misma cuenta aparece con montos distintos (dos cortes cargados), la campaña de ese cliente queda vacía.
+def _primero_positivo(fila: Dict[str, Any], campos) -> Dict[str, Any]:
+    for campo, fuente in campos:
+        monto = _positivo(fila.get(campo))
+        if monto is not None:
+            return {"campania": monto, "fuente": fuente}
+    return {"campania": None, "fuente": None}
+
+
+def _positivo(valor: Any) -> Optional[Decimal]:
+    numero = _decimal(valor)
+    return numero if numero is not None and numero > 0 else None
+
+
+def campania_cuenta_interbank(fila: Dict[str, Any]) -> Dict[str, Any]:
+    """117: máximo → óptimo → capital (el «máximo» es el descuento máximo, o sea el monto más bajo)."""
+    return _primero_positivo(fila, (("IMPORTE_CANCELACION_MAXIMO", "MAXIMO"), ("IMPORTE_CANCELACION_OPTIMO", "OPTIMO"),
+                                    ("CAPITAL", "CAPITAL")))
+
+
+def campania_cuenta_castigo(fila: Dict[str, Any]) -> Dict[str, Any]:
+    """124 y 144: (1 − Porcent_Camp) × SdoCap, la campaña mínima (misma fórmula que Documentos). Sin Porcent_Camp,
+    el capital de la operación."""
+    capital = _positivo(fila.get("SdoCap"))
+    if capital is None:
+        return {"campania": None, "fuente": None}
+    pct = _decimal(fila.get("Porcent_Camp"))
+    if pct is None:
+        return {"campania": capital, "fuente": "CAPITAL"}
+    monto = capital * (Decimal("1") - pct)
+    return {"campania": monto, "fuente": "PORCENT_CAMP"} if monto > 0 else {"campania": capital, "fuente": "CAPITAL"}
+
+
+def campania_cuenta_sip(fila: Dict[str, Any]) -> Dict[str, Any]:
+    """132: LTD_PLUS si hay; si no, LTD_ESPECIAL_FERIA; si no, LTD (= capital × (1 − pct_dscto)). Mismo orden que
+    Documentos. Sin ninguno (convenio), la cuenta queda sin campaña."""
+    return _primero_positivo(fila, (("LTD_PLUS", "LTD_PLUS"), ("LTD_ESPECIAL_FERIA", "LTD_ESPECIAL_FERIA"),
+                                    ("LTD", "LTD")))
+
+
+def campania_cuenta_ibk_propia(fila: Dict[str, Any]) -> Dict[str, Any]:
+    """137: IMPORTE_CANCELACION; sin dato, el capital de la cuenta."""
+    return _primero_positivo(fila, (("IMPORTE_CANCELACION", "IMPORTE_CANCELACION"), ("CAPITAL", "CAPITAL")))
+
+
+FUENTES_CAMPANIA: Dict[str, Dict[str, Any]] = {
+    "INTERBANK": {"documento": "NRO_DOCUMENTO", "cuenta": "CJ", "regla": campania_cuenta_interbank, "sql": """
+        SELECT DISTINCT A.NRO_DOCUMENTO, A.CJ, A.CAPITAL, A.IMPORTE_CANCELACION_MAXIMO, A.IMPORTE_CANCELACION_OPTIMO
+        FROM Desarrollo.dbo.Actualizacion_Interbank AS A WITH (NOLOCK)"""},
+    "CASTIGO_IND": {"documento": "NumDoc", "cuenta": "Operacion", "regla": campania_cuenta_castigo, "sql": """
+        SELECT DISTINCT C.NumDoc, C.Operacion, C.SdoCap, C.Porcent_Camp
+        FROM Desarrollo.dbo.COMPARTAMOS_CASTIGO AS C WITH (NOLOCK)"""},
+    "CASTIGO_GRUPAL": {"documento": "NumDoc", "cuenta": "Operacion", "regla": campania_cuenta_castigo, "sql": """
+        SELECT DISTINCT C.NumDoc, C.Operacion, C.SdoCap, C.Porcent_Camp
+        FROM Desarrollo.dbo.COMPARTAMOS_GRUPAL_CASTIGO AS C WITH (NOLOCK)"""},
+    "SIP": {"documento": "DNI", "cuenta": "NUM_CUENTA_ORI", "regla": campania_cuenta_sip, "sql": """
+        SELECT DISTINCT F.DNI, F.NUM_CUENTA_ORI, F.LTD_PLUS, F.LTD_ESPECIAL_FERIA, F.LTD
+        FROM Desarrollo.dbo.actualizacionfoh AS F WITH (NOLOCK)"""},
+    "IBK_PROPIA": {"documento": "NRO_DOCUMENTO", "cuenta": "CJ", "regla": campania_cuenta_ibk_propia, "sql": """
+        SELECT DISTINCT P.NRO_DOCUMENTO, P.CJ, P.CAPITAL, P.IMPORTE_CANCELACION
+        FROM Desarrollo.dbo.CARTERA_IBK_PROPIA AS P WITH (NOLOCK)"""},
+}
+
+
+def agrupar_cuentas(filas: List[Dict[str, Any]], fuente: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """{clave_documento: {campania, conflicto, detalle}}: suma de las campañas de las cuentas del cliente."""
+    cuentas: Dict[tuple, List[Dict[str, Any]]] = {}
+    for fila in filas:
+        clave = clave_documento(fila.get(fuente["documento"]))
+        if not clave or clave == "0":
+            continue
+        cuenta = str(fila.get(fuente["cuenta"]) if fila.get(fuente["cuenta"]) is not None else "").strip()
+        cuentas.setdefault((clave, cuenta), []).append(fila)
+    salida: Dict[str, Dict[str, Any]] = {}
+    for (clave, cuenta), repetidas in cuentas.items():
+        cli = salida.setdefault(clave, {"campania": None, "conflicto": False, "detalle": []})
+        if len(repetidas) > 1:
+            cli["conflicto"] = True
+            continue
+        monto = fuente["regla"](repetidas[0])
+        cli["detalle"].append({"operacion": cuenta, **monto})
+        if monto["campania"] is not None:
+            cli["campania"] = (cli["campania"] or Decimal("0")) + monto["campania"]
+    for cli in salida.values():
+        if cli["conflicto"]:
+            cli["campania"] = None
+    return salida
+
+
+def agrupar_interbank(filas: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    return agrupar_cuentas(filas, FUENTES_CAMPANIA["INTERBANK"])
+
+
+def _lector(nombre: str) -> Callable:
+    def leer(conn) -> Dict[str, Dict[str, Any]]:
+        fuente = FUENTES_CAMPANIA[nombre]
+        filas = [dict(f) for f in conn.execute(text(fuente["sql"])).mappings().all()]
+        return agrupar_cuentas(filas, fuente)
+    return leer
+
+
+# Campaña del marcador por cartera. "fuente": lee la asignación; "factor_capital": factor sobre el capital de la base.
+CAMPANIA_MARCADOR: Dict[int, Dict[str, Any]] = {
+    112: {"fuente": montos_mibanco},                 # campaña SISCOB (la principal en MiBanco)
+    117: {"fuente": _lector("INTERBANK")},
+    124: {"fuente": _lector("CASTIGO_IND")},
+    144: {"fuente": _lector("CASTIGO_GRUPAL")},
+    132: {"fuente": _lector("SIP")},
+    137: {"fuente": _lector("IBK_PROPIA")},
+    126: {"factor_capital": Decimal("1")},           # vigentes: solo capital
+    128: {"factor_capital": Decimal("1")},
+    133: {"factor_capital": Decimal("1")},
+    148: {"factor_capital": Decimal("0.5")},         # propia SIP: 50 % del capital
+}
+
+
+def rango_soles(monto: Optional[Decimal]) -> Optional[str]:
+    """Escala estándar de RANGO_CAPITAL (la misma del filtro de capital), aplicada a la campaña."""
+    if monto is None:
+        return None
+    from app.services.generador_bases_reglas import TRAMOS_RANGO
+    for etiqueta, tope in TRAMOS_RANGO["CAPITAL"]:
+        if tope is None or monto < Decimal(str(tope)):
+            return etiqueta
+    return None
+
+
+def usa_formato_marcador(canal: Any) -> bool:
+    return str(canal or "").upper() in CANALES_MARCADOR_XLSX
+
+
+def armar_filas_marcador(filas_base: List[Dict[str, Any]], montos_por_cartera: Dict[int, Dict[str, Dict[str, Any]]]
+                         ) -> List[List[Any]]:
+    salida = []
+    for f in filas_base:
+        dni = str(f.get("DNI") if f.get("DNI") is not None else "").strip()
+        idc = int(f.get("IdCartera")) if f.get("IdCartera") is not None else None
+        capital = _decimal(f.get("Capital"))
+        regla = CAMPANIA_MARCADOR.get(idc) or {}
+        campania = None
+        if "factor_capital" in regla:
+            campania = capital * regla["factor_capital"] if capital is not None else None
+        elif "fuente" in regla:
+            campania = ((montos_por_cartera.get(idc) or {}).get(clave_documento(dni)) or {}).get("campania")
+        telefono = str(f.get("Telefono") if f.get("Telefono") is not None else "").strip() or None
+        salida.append([dni or None, f.get("IdCliente"), telefono, _numero(capital), _numero(campania),
+                       rango_soles(campania), f.get("Score"), f.get("Tramo")])
+    return salida
+
+
+def libro_marcador(filas: List[List[Any]]) -> bytes:
+    libro = Workbook(write_only=True)
+    hoja = libro.create_sheet("BASE")
+    hoja.append(COLUMNAS_MARCADOR)
+    for fila in filas:
+        celdas = list(fila)
+        for i in (0, 2):    # documento y teléfono como texto (ceros a la izquierda)
+            if celdas[i] is not None:
+                celda = WriteOnlyCell(hoja, value=str(celdas[i]))
+                celda.number_format = "@"
+                celdas[i] = celda
+        hoja.append(celdas)
+    salida = io.BytesIO()
+    libro.save(salida)
+    return salida.getvalue()
+
+
+def exportar_marcador_xlsx(id_base: int) -> bytes:
+    with engine_siscob.connect() as conn:
+        filas_base = [dict(f) for f in conn.execute(text(SQL_FILAS_MARCADOR), {"id": id_base}).mappings().all()]
+        carteras = {int(f["IdCartera"]) for f in filas_base if f.get("IdCartera") is not None}
+        montos = {}
+        for idc in carteras:
+            if "fuente" not in CAMPANIA_MARCADOR.get(idc, {}):
+                continue
+            try:
+                montos[idc] = CAMPANIA_MARCADOR[idc]["fuente"](conn)
+            except Exception:    # la asignación no se pudo leer: el archivo sale igual, con la campaña vacía
+                logger.exception("Campaña de la cartera %s no disponible para la base %s", idc, id_base)
+                montos[idc] = {}
+    return libro_marcador(armar_filas_marcador(filas_base, montos))

@@ -699,6 +699,10 @@ def exportar_base(id_base: int, formato: str = "xlsx", operaciones: bool = False
     # Excel por canal (30/11/2026): las bases SMS de carteras con proveedor de montos salen en formato MOWA.
     if formato == "xlsx" and descargas.admite_operaciones(cabecera.get("Canal"), cabecera.get("IdCartera")):
         return descargas.exportar_sms_xlsx(id_base, int(cabecera["IdCartera"]), operaciones)
+    # Excel de marcador (01/12/2026): predictivo y preview salen con documento, IdCliente, teléfono, capital,
+    # campaña, score y tramo, para poder ordenar por monto. El CSV del marcador no cambia.
+    if formato == "xlsx" and descargas.usa_formato_marcador(cabecera.get("Canal")):
+        return descargas.exportar_marcador_xlsx(id_base)
     filas = _filas_archivo(id_base, cabecera["Codigo"])
     if formato == "csv":
         salida_txt = io.StringIO()
