@@ -413,12 +413,18 @@ def _normalizar_base(d: Dict[str, Any]) -> Dict[str, Any]:
     return d
 
 
+def lote_rendimiento_bases() -> str:
+    """Todas las sentencias en UN solo lote (01/12/2026). Con parámetros, el driver ODBC envía cada sentencia con
+    sp_executesql y una tabla temporal creada ahí (#rb) se borra al terminar esa sentencia: la siguiente fallaba con
+    «Invalid object name '#rb'». En un solo lote las temporales viven hasta el SELECT final, que es el único
+    resultado (NOCOUNT evita los conteos de filas intermedios)."""
+    return "SET NOCOUNT ON;\n" + "\n".join(sql_rendimiento_bases())
+
+
 def _calcular_bases(conn, idcartera: int, desde: date) -> List[Dict[str, Any]]:
     """Rendimiento de todas las bases de la cartera generadas desde «desde» (una fila por base)."""
-    sentencias = sql_rendimiento_bases()
-    for sql in sentencias[:-1]:
-        conn.execute(text(sql), {"id": idcartera, "desde": desde})
-    return [_normalizar_base(dict(f)) for f in conn.execute(text(sentencias[-1])).mappings().all()]
+    filas = conn.execute(text(lote_rendimiento_bases()), {"id": idcartera, "desde": desde}).mappings().all()
+    return [_normalizar_base(dict(f)) for f in filas]
 
 
 def rendimiento_bases(idcartera: int, dias: int = 3) -> Dict[str, Any]:

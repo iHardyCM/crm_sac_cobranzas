@@ -96,3 +96,28 @@ def test_normalizar_base_marca_sin_maquina_solo_en_llamadas():
     prev = r._normalizar_base({"Canal": "PREVIEW", "MaquinaEnVentana": 0, "MontoPdp": 10, "Exclusiva": 1})
     assert pred["SinMaquina"] is True and pred["MontoPdp"] == 0.0
     assert prev["SinMaquina"] is False and prev["MontoPdp"] == 10.0
+
+
+def test_rendimiento_bases_va_en_un_solo_lote():
+    """Las temporales (#rb, #rd…) deben crearse y usarse en el mismo lote: con parámetros, cada execute separado
+    corre en su propio sp_executesql y la temporal desaparece (error 208 del 01/12/2026)."""
+    llamadas = []
+
+    class Resultado:
+        def mappings(self):
+            class M:
+                def all(self_m):
+                    return [{"IdBase": 1, "Canal": "PRED", "MontoPdp": None, "Exclusiva": 1, "EnCurso": 0}]
+            return M()
+
+    class Conn:
+        def execute(self, sql, params=None):
+            llamadas.append((str(sql), params))
+            return Resultado()
+
+    datos = r._calcular_bases(Conn(), 117, datetime(2026, 12, 1).date())
+    assert len(llamadas) == 1
+    sql, params = llamadas[0]
+    assert sql.startswith("SET NOCOUNT ON;")
+    assert sql.index("INTO #rb") < sql.index("FROM #rb") and params == {"id": 117, "desde": datetime(2026, 12, 1).date()}
+    assert datos[0]["IdBase"] == 1
