@@ -165,8 +165,10 @@ async def fuera_del_sac(idcartera: int = Query(..., gt=0), usuario: Dict = Usuar
 
 
 @router.get("/bases/{id_base}/archivo")
-async def archivo_base(id_base: int, formato: str = Query("xlsx", pattern="^(xlsx|csv)$"), usuario: Dict = Usuario):
-    """Archivo de la base: Excel (xlsx) o CSV delimitado por comas (csv), con IdCliente de SISCOB."""
+async def archivo_base(id_base: int, formato: str = Query("xlsx", pattern="^(xlsx|csv)$"),
+                       operaciones: bool = Query(False), usuario: Dict = Usuario):
+    """Archivo de la base: Excel (xlsx) o CSV delimitado por comas (csv), con IdCliente de SISCOB.
+    operaciones=true (solo Excel de bases SMS con formato MOWA): una fila por teléfono × operación."""
     _exigir_modulo(usuario)
     try:
         cabecera = await run_in_threadpool(servicio.obtener_base, id_base)
@@ -177,13 +179,30 @@ async def archivo_base(id_base: int, formato: str = Query("xlsx", pattern="^(xls
     if not await _permitida(usuario, cabecera["IdCartera"]):
         raise autorizacion.prohibido()
     try:
-        contenido = await run_in_threadpool(servicio.exportar_base, id_base, formato)
+        contenido = await run_in_threadpool(servicio.exportar_base, id_base, formato, operaciones)
+    except RecetaInvalida as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except Exception:
         raise _error("archivo", usuario)
     tipo, extension = servicio.FORMATOS_ARCHIVO[formato]
-    nombre = f"{cabecera['NombreArchivo']}{extension}"
+    nombre = f"{cabecera['NombreArchivo']}{'_OPERACIONES' if operaciones else ''}{extension}"
     return Response(content=contenido, media_type=tipo,
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@router.get("/bases/{id_base}/receta")
+async def receta_de_base(id_base: int, usuario: Dict = Usuario):
+    """Filtros con que se generó la base, para volver a aplicarlos en el generador (01/12/2026)."""
+    _exigir_modulo(usuario)
+    try:
+        datos = await run_in_threadpool(servicio.receta_base, id_base)
+    except Exception:
+        raise _error("receta de la base", usuario)
+    if not datos:
+        raise HTTPException(status_code=404, detail="La base no existe.")
+    if not await _permitida(usuario, datos["IdCartera"]):
+        raise autorizacion.prohibido()
+    return datos
 
 
 @router.post("/rendimiento")

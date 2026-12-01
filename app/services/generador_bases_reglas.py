@@ -69,6 +69,15 @@ CONDICIONES: Dict[str, Dict[str, str]] = {
     "ENVIADO_HOY": {"etiqueta": "Ya enviado hoy (mismo canal)", "abrev": "ENV", "nivel": "TELEFONO",
                     "descripcion": "El teléfono ya salió hoy en otra base del mismo canal y cartera (predictivo y preview cuentan como el mismo canal: marcador).",
                     "fuente": "score.Base / score.BaseDetalle"},
+    # Nuevos del mes (Hardy, 01/12/2026: sirve cuando llega la cartera nueva). Del historial del propio generador
+    # (score.TelefonoAtributoHist, desde el 14/11/2026): nuevo = no estaba en el universo de la cartera en ningún día
+    # del mes anterior. Si la cartera no tiene historial anterior al mes, no se marca a nadie (no se puede saber).
+    "CLIENTE_NUEVO_MES": {"etiqueta": "Cliente nuevo en el mes", "abrev": "CNUE", "nivel": "CLIENTE",
+                          "descripcion": "El cliente no estaba en esta cartera el mes anterior (ningún teléfono suyo en el universo del generador). Se ve después de «Actualizar cartera» con la asignación nueva.",
+                          "fuente": "score.TelefonoUniverso + score.TelefonoAtributoHist"},
+    "TELEFONO_NUEVO_MES": {"etiqueta": "Teléfono nuevo en el mes", "abrev": "TNUE", "nivel": "TELEFONO",
+                           "descripcion": "Ese teléfono no estaba para el cliente en esta cartera el mes anterior (incluye los teléfonos de los clientes nuevos).",
+                           "fuente": "score.TelefonoUniverso + score.TelefonoAtributoHist"},
 }
 MODOS_CONDICION = ("QUITAR", "SOLO", "INDIFERENTE")
 
@@ -409,6 +418,27 @@ _SQL_CONDICION = {
     INNER JOIN siscob.dbo.Cliente AS cl WITH (NOLOCK) ON cl.IdCliente = cp.IdCliente
     WHERE cl.IdCartera IN ({carteras}) AND cp.FechaPago >= :hoy AND cp.FechaPago < :manana
       AND UPPER(LTRIM(RTRIM(cp.Pagado))) IN ('SI', 'S'))""",
+    # Nuevos del mes: universo actual sin historial que se cruce con el mes anterior (ver CONDICIONES).
+    "CLIENTE_NUEVO_MES": """c_CLIENTE_NUEVO_MES AS (
+    SELECT DISTINCT u.DNI COLLATE DATABASE_DEFAULT AS DNI
+    FROM score.TelefonoUniverso AS u
+    WHERE u.IdCartera IN ({carteras})
+      AND EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h0
+                  WHERE h0.IdCartera IN ({carteras}) AND h0.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1))
+      AND NOT EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h
+                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = u.DNI
+                        AND h.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)
+                        AND (h.Hasta IS NULL OR h.Hasta >= DATEADD(MONTH, -1, DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)))))""",
+    "TELEFONO_NUEVO_MES": """c_TELEFONO_NUEVO_MES AS (
+    SELECT DISTINCT u.DNI COLLATE DATABASE_DEFAULT AS DNI, CONVERT(VARCHAR(20), u.Telefono) COLLATE DATABASE_DEFAULT AS Telefono
+    FROM score.TelefonoUniverso AS u
+    WHERE u.IdCartera IN ({carteras})
+      AND EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h0
+                  WHERE h0.IdCartera IN ({carteras}) AND h0.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1))
+      AND NOT EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h
+                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = u.DNI AND h.Telefono = u.Telefono
+                        AND h.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)
+                        AND (h.Hasta IS NULL OR h.Hasta >= DATEADD(MONTH, -1, DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)))))""",
     # Por la cartera de cada fila enviada (BaseDetalle): cuenta también lo enviado en una base combinada.
     # Solo bases terminadas (con código): al generar, la base nueva ya tiene sus teléfonos en BaseDetalle cuando se
     # vuelve a contar el resumen, y sin este filtro se quitaba a sí misma y quedaba en cero (corregido 28/11/2026).

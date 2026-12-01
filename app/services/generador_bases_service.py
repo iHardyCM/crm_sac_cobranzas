@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from app.core.db_siscob import engine_siscob
 from app.services import generador_bases_reglas as reglas
+from app.services import generador_descargas as descargas
 from app.services.generador_bases_reglas import CampoMeta, RecetaInvalida
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,8 @@ def obtener_catalogo(idcartera: int) -> Dict[str, Any]:
 
     condiciones = [{"Codigo": k, **v, "Modos": list(reglas.MODOS_CONDICION)} for k, v in reglas.CONDICIONES.items()]
     return {"idcartera": idcartera, "carteras": carteras, "campos": campos, "condiciones": condiciones,
+            # Excel SMS en formato MOWA (y su variante con operaciones) disponible para esta cartera (01/12/2026)
+            "sms_mowa": descargas.tiene_formato_sms(idcartera),
             "canales": reglas.CANALES}
 
 
@@ -638,6 +641,27 @@ def obtener_base(id_base: int) -> Optional[Dict[str, Any]]:
     return {k: _json(v) for k, v in fila.items()} if fila else None
 
 
+def receta_base(id_base: int) -> Optional[Dict[str, Any]]:
+    """Receta (filtros, condiciones, canal, teléfonos por cliente) con que se generó la base, para volver a aplicarla
+    en el generador (01/12/2026). None si la base no existe."""
+    cabecera = obtener_base(id_base)
+    if not cabecera or not cabecera.get("Codigo"):
+        return None
+    receta = cabecera.get("Receta")
+    if isinstance(receta, str):
+        try:
+            receta = json.loads(receta) if receta.strip() else {}
+        except ValueError:
+            receta = {}
+    receta = receta if isinstance(receta, dict) else {}
+    return {"IdBase": cabecera.get("IdBase"), "Codigo": cabecera.get("Codigo"), "IdCartera": cabecera.get("IdCartera"),
+            "Canal": cabecera.get("Canal"), "NombreArchivo": cabecera.get("NombreArchivo"),
+            "receta": {"canal": receta.get("canal") or cabecera.get("Canal"),
+                       "filtros": receta.get("filtros") or [],
+                       "condiciones": receta.get("condiciones") or {},
+                       "telefonos_por_cliente": receta.get("telefonos_por_cliente")}}
+
+
 FORMATOS_ARCHIVO = {
     "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
     "csv": ("text/csv; charset=utf-8", ".csv"),
@@ -663,12 +687,18 @@ def _filas_archivo(id_base: int, codigo: str) -> List[List[Any]]:
             for f in filas]
 
 
-def exportar_base(id_base: int, formato: str = "xlsx") -> bytes:
-    """Archivo de la base. Excel: todas las columnas (para revisar). CSV para el marcador: solo IDCLIENTE y TELEFONO,
-    delimitado por comas (UTF-8, sin BOM, fin de línea Windows)."""
+def exportar_base(id_base: int, formato: str = "xlsx", operaciones: bool = False) -> bytes:
+    """Archivo de la base. Excel: todas las columnas (para revisar), salvo las bases SMS con formato MOWA
+    (generador_descargas). CSV para el marcador: solo IDCLIENTE y TELEFONO, delimitado por comas (UTF-8, sin BOM,
+    fin de línea Windows)."""
     if formato not in FORMATOS_ARCHIVO:
         raise RecetaInvalida("Formato de archivo no soportado: usa xlsx o csv.")
     cabecera = obtener_base(id_base)
+    if operaciones and (formato != "xlsx" or not descargas.admite_operaciones(cabecera.get("Canal"), cabecera.get("IdCartera"))):
+        raise RecetaInvalida("La descarga con operaciones es solo en Excel y para bases SMS de MiBanco.")
+    # Excel por canal (30/11/2026): las bases SMS de carteras con proveedor de montos salen en formato MOWA.
+    if formato == "xlsx" and descargas.admite_operaciones(cabecera.get("Canal"), cabecera.get("IdCartera")):
+        return descargas.exportar_sms_xlsx(id_base, int(cabecera["IdCartera"]), operaciones)
     filas = _filas_archivo(id_base, cabecera["Codigo"])
     if formato == "csv":
         salida_txt = io.StringIO()
@@ -711,6 +741,8 @@ def listar_bases(permitidas: Optional[set], idcartera: Optional[int] = None, dia
             miembros = combinadas.get(idc, {}).get("miembros") or [idc]
             return set(miembros) <= set(permitidas)
         filas = [f for f in filas if permitida(int(f["IdCartera"]))]
+    for f in filas:    # la pantalla muestra «Excel con operaciones» solo donde existe
+        f["ConOperaciones"] = descargas.admite_operaciones(f.get("Canal"), f.get("IdCartera"))
     return filas
 
 

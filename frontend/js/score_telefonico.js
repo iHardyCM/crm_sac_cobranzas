@@ -101,6 +101,7 @@ const estado = {
     pestana: "SEGMENTO_CLIENTE",
     scoreVersion: null,       // caché de /score/version por cartera
     plantilla: null,          // {id, clave}: base usual cargada y la receta con que quedó (para marcar si se modificó)
+    recetaSolo: null,         // filtros «solo estos valores» de una base cargada, a conciliar con los próximos conteos
 };
 
 const $ = id => document.getElementById(id);
@@ -484,12 +485,63 @@ function aplicarPlantilla(id) {
     }
     document.querySelectorAll("[data-buscar-valor]").forEach(i => { i.value = ""; });
     estado.plantilla = { id, clave: null };
+    estado.recetaSolo = null;
     if (estado.modalAbierto) construirMuro();
     mostrarMensaje(`Se cargó "${plantilla.nombre}". Puedes seguir ajustando los filtros.`
         + (faltan.length ? ` Esta cartera no tiene: ${faltan.join(", ")}.` : ""), faltan.length ? "aviso" : "");
     recetaCambio({ inmediato: true });
     estado.plantilla.clave = recetaClave();
     renderPlantillas();
+}
+
+// Volver a aplicar los filtros de una base ya generada (01/12/2026): misma receta, para generar una base nueva igual.
+// Los filtros «solo estos valores» se rehacen sobre los valores conocidos; los que aparezcan con los conteos que se
+// piden a continuación también quedan fuera (estado.recetaSolo), para que el universo sea el de la base original.
+async function usarRecetaBase(idBase) {
+    const r = await pedir(`${API}/bases/${encodeURIComponent(idBase)}/receta`);
+    if (!estado.catalogo || String(r.IdCartera) !== String(estado.idcartera)) {
+        mostrarMensaje("La base es de otra cartera: elige esa cartera para usar sus filtros.", "aviso");
+        return;
+    }
+    const receta = r.receta || {};
+    estado.desmarcados.clear();
+    estado.condiciones = {};
+    estado.plantilla = null;
+    estado.recetaSolo = new Map();
+    const faltan = [];
+    for (const f of receta.filtros || []) {
+        const campo = estado.campos.get(f.campo);
+        if (!campo || !esFiltrable(campo) || campo.Disponible === false) {
+            faltan.push(campo?.Etiqueta || f.campo);
+            continue;
+        }
+        const valores = (f.valores || []).map(String);
+        if (f.excluir) {
+            estado.desmarcados.set(campo.Codigo, new Set(valores));
+            continue;
+        }
+        const quedan = new Set(valores);
+        const dominio = new Set([...valoresConocidos(campo), ...(campo.OrdenValores || "").split("|").filter(Boolean), ...valores]);
+        const fuera = [...dominio].filter(v => !quedan.has(v));
+        estado.recetaSolo.set(campo.Codigo, quedan);
+        if (fuera.length) estado.desmarcados.set(campo.Codigo, new Set(fuera));
+    }
+    const condiciones = estado.catalogo.condiciones || [];
+    for (const [codigo, modo] of Object.entries(receta.condiciones || {})) {
+        if (condiciones.some(c => c.Codigo === codigo)) estado.condiciones[codigo] = modo;
+        else faltan.push(codigo);
+    }
+    if (receta.canal && [...$("selCanal").options].some(o => o.value === receta.canal)) $("selCanal").value = receta.canal;
+    const porCliente = receta.telefonos_por_cliente ? String(receta.telefonos_por_cliente) : "";
+    $("selPorCliente").value = [...$("selPorCliente").options].some(o => o.value === porCliente) ? porCliente : "";
+    document.querySelectorAll("[data-buscar-valor]").forEach(i => { i.value = ""; });
+    if (estado.modalAbierto) construirMuro();
+    mostrarMensaje(`Se cargaron los filtros de la base ${r.Codigo}. Revisa y genera una base nueva.`
+        + (faltan.length ? ` Ya no existen en esta cartera: ${faltan.join(", ")}.` : ""), faltan.length ? "aviso" : "");
+    recetaCambio({ inmediato: true });
+    if (estado.recetaSolo.size) calcular(1, true);   // conteos: completan los valores posibles de esos filtros
+    else estado.recetaSolo = null;
+    window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function renderPlantillas() {
@@ -882,6 +934,7 @@ function limpiarTodo() {
     estado.desmarcados.clear();
     estado.condiciones = {};
     estado.plantilla = null;
+    estado.recetaSolo = null;
     $("selPorCliente").value = "";
     document.querySelectorAll("[data-buscar-valor]").forEach(i => { i.value = ""; });
     if (estado.modalAbierto) construirMuro();
@@ -933,6 +986,21 @@ async function calcular(pagina = 1, conConteos = estado.modalAbierto) {
         if (r.segmentadores) {
             estado.segmentadores = r.segmentadores;
             estado.segmentadoresClave = r.segmentadores.error ? null : clave;
+            if (estado.recetaSolo && !r.segmentadores.error) {
+                // Receta de una base cargada: valores que recién aparecen y no estaban en el filtro original quedan fuera
+                let cambio = false;
+                for (const [codigo, quedan] of estado.recetaSolo) {
+                    const campo = estado.campos.get(codigo);
+                    if (!campo) continue;
+                    const fuera = estado.desmarcados.get(codigo) || new Set();
+                    for (const v of valoresConocidos(campo)) {
+                        if (!quedan.has(v) && !fuera.has(v)) { fuera.add(v); cambio = true; }
+                    }
+                    if (fuera.size) estado.desmarcados.set(codigo, fuera);
+                }
+                estado.recetaSolo = null;
+                if (cambio) setTimeout(() => recetaCambio({ inmediato: true }), 0);
+            }
             const aviso = $("avisoFiltros");
             if (r.segmentadores.error) {
                 aviso.textContent = `${r.segmentadores.error} La base y la tabla sí se actualizaron; los números de cada filtro no.`;
@@ -1355,6 +1423,7 @@ async function elegirCartera(idcartera) {
     estado.desmarcados.clear();
     estado.condiciones = {};
     estado.plantilla = null;
+    estado.recetaSolo = null;
     estado.segmentadores = null;
     estado.segmentadoresClave = null;
     estado.ultima = null;
@@ -1440,10 +1509,7 @@ function abrirGenerar() {
         <div>Canal<strong>${esc($("selCanal").selectedOptions[0]?.textContent || "")}</strong></div>`;
     $("resultadoGenerar").className = "st-resultado-generar hidden";
     $("btnConfirmarGenerar").classList.remove("hidden");
-    try {
-        const recordado = localStorage.getItem("gb_formato_archivo");
-        if (recordado === "csv" || recordado === "xlsx") $("selFormatoArchivo").value = recordado;
-    } catch (_) { /* sin almacenamiento: queda Excel */ }
+    prepararFormatos();
     abrirModal("modalGenerar");
     proponerNombre();
 }
@@ -1475,8 +1541,8 @@ async function generar() {
             const base = await postJson(`${API}/generar`, { ...receta(), descripcion: $("txtDescripcion").value.trim() || null,
                                                             nombre: $("txtNombreBase").value.trim() || null });
             caja.className = "st-resultado-generar";
-            const formato = formatoArchivo();
-            caja.innerHTML = `Base <strong>${esc(base.Codigo)}</strong> registrada: ${num(base.Clientes)} clientes, ${num(base.Telefonos)} teléfonos.<br>${esc(base.NombreArchivo)}.${formato}`;
+            const { formato, operaciones } = formatoArchivo();
+            caja.innerHTML = `Base <strong>${esc(base.Codigo)}</strong> registrada: ${num(base.Clientes)} clientes, ${num(base.Telefonos)} teléfonos.<br>${esc(base.NombreArchivo)}${operaciones ? "_OPERACIONES" : ""}.${formato}`;
             boton.classList.add("hidden");
             $("txtDescripcion").value = "";
             cargarHistorico();
@@ -1484,7 +1550,7 @@ async function generar() {
                 caja.innerHTML += `<br><small>La cantidad difiere de la pantalla: las condiciones del día se evalúan en vivo al generar.</small>`;
             }
             try {
-                await descargarBase(base.IdBase, base.NombreArchivo, formato);
+                await descargarBase(base.IdBase, base.NombreArchivo, formato, operaciones);
             } catch (error) {
                 if (!(error instanceof SesionInvalidaError)) {
                     caja.innerHTML += `<br>La base quedó registrada, pero la descarga falló: ${esc(error.message)}. Descárgala desde el histórico.`;
@@ -1500,15 +1566,52 @@ async function generar() {
     });
 }
 
-// Formato del archivo: Excel o CSV delimitado por comas. Se recuerda en este navegador.
-function formatoArchivo() {
-    const valor = $("selFormatoArchivo")?.value === "csv" ? "csv" : "xlsx";
-    try { localStorage.setItem("gb_formato_archivo", valor); } catch (_) { /* sin almacenamiento: no pasa nada */ }
-    return valor;
+// Formato del archivo: Excel, CSV delimitado por comas y, en bases SMS de carteras con formato MOWA, Excel con
+// operaciones (01/12/2026: para no tener que volver a descargar desde el histórico). Se recuerda en este navegador.
+const AYUDA_FORMATO = {
+    base: "Se guarda la receta y cada teléfono que sale. El archivo lleva el código de la base al final del nombre: con él se mide su rendimiento.",
+    xlsx: "Excel: código de la base, cartera, posición, DNI, IdCliente (SISCOB), teléfono, orden en el cliente, score y tramo.",
+    csv: "CSV para el marcador: IDCLIENTE y TELEFONO.",
+    sms: "Excel SMS (formato MOWA): numero, mensaje (vacío) y dni para subir; capital, deuda total y campañas para armar el texto. Una fila por teléfono, con los montos del cliente.",
+    ops: "Excel SMS con operaciones: una fila por teléfono y por operación del cliente, con los montos de cada operación y el número de operación.",
+};
+
+function smsMowa() {
+    return $("selCanal").value === "SMS" && !!estado.catalogo?.sms_mowa;
 }
 
-function descargarBase(idBase, nombre, formato) {
-    return descargarArchivoConSesion(`${API}/bases/${idBase}/archivo?formato=${formato}`, `${nombre}.${formato}`);
+function prepararFormatos() {
+    const sel = $("selFormatoArchivo");
+    const opciones = [["xlsx", smsMowa() ? "Excel SMS (.xlsx)" : "Excel (.xlsx)"], ["csv", "CSV delimitado por comas (.csv)"]];
+    if (smsMowa()) opciones.splice(1, 0, ["xlsx_ops", "Excel SMS con operaciones (.xlsx)"]);
+    sel.innerHTML = opciones.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+    let recordado = null;
+    try { recordado = localStorage.getItem("gb_formato_archivo"); } catch (_) { /* sin almacenamiento: queda Excel */ }
+    sel.value = opciones.some(([v]) => v === recordado) ? recordado : "xlsx";
+    ayudaFormato();
+}
+
+function ayudaFormato() {
+    const caja = $("ayudaFormato");
+    if (!caja) return;
+    const v = $("selFormatoArchivo").value;
+    const detalle = v === "csv" ? AYUDA_FORMATO.csv : v === "xlsx_ops" ? AYUDA_FORMATO.ops
+        : (smsMowa() ? AYUDA_FORMATO.sms : AYUDA_FORMATO.xlsx);
+    caja.textContent = `${AYUDA_FORMATO.base} ${detalle}`;
+}
+
+function formatoArchivo() {
+    const elegido = $("selFormatoArchivo")?.value || "xlsx";
+    const valor = ["csv", "xlsx", "xlsx_ops"].includes(elegido) ? elegido : "xlsx";
+    try { localStorage.setItem("gb_formato_archivo", valor); } catch (_) { /* sin almacenamiento: no pasa nada */ }
+    return { formato: valor === "csv" ? "csv" : "xlsx", operaciones: valor === "xlsx_ops" };
+}
+
+function descargarBase(idBase, nombre, formato, operaciones = false) {
+    // operaciones (30/11/2026): Excel SMS MOWA con una fila por teléfono × operación y montos de cada operación
+    const extra = operaciones ? "&operaciones=true" : "";
+    const sufijo = operaciones ? "_OPERACIONES" : "";
+    return descargarArchivoConSesion(`${API}/bases/${idBase}/archivo?formato=${formato}${extra}`, `${nombre}${sufijo}.${formato}`);
 }
 
 // ------------------------------------------------------------------ histórico
@@ -1566,6 +1669,8 @@ async function cargarHistorico() {
             <td class="st-descargas">
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="xlsx" title="Descargar en Excel">Excel</button>
                 <button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="csv" title="Descargar CSV delimitado por comas">CSV</button>
+                <button type="button" class="st-btn sm" data-usar-receta="${esc(b.IdBase)}" title="Cargar en el generador los mismos filtros con que se creó esta base">Usar filtros</button>
+                ${b.ConOperaciones ? `<button type="button" class="st-btn sm" data-descargar="${esc(b.IdBase)}" data-nombre="${esc(b.NombreArchivo)}" data-formato="xlsx" data-operaciones="1" title="Excel MOWA con una fila por teléfono y operación, con los montos de cada operación">Excel con operaciones</button>` : ""}
             </td>
         </tr>`).join("") : `<tr><td colspan="12" class="st-vacio">Todavía no hay bases generadas para esta cartera.</td></tr>`;
         if (nota) {
@@ -1690,6 +1795,7 @@ function enlazarEventos() {
     $("btnDesmarcarTodo").addEventListener("click", desmarcarTodo);
     $("btnGenerar").addEventListener("click", abrirGenerar);
     $("btnConfirmarGenerar").addEventListener("click", generar);
+    $("selFormatoArchivo").addEventListener("change", ayudaFormato);
     $("btnProponerNombre").addEventListener("click", proponerNombre);
     $("btnFueraSac").addEventListener("click", descargarFueraSac);
     $("plantillas").innerHTML = `<span class="st-plantillas-titulo">Bases usuales</span>` + PLANTILLAS.map((p, i) =>
@@ -1754,9 +1860,15 @@ function enlazarEventos() {
     });
 
     $("tbodyHistorico").addEventListener("click", e => {
+        const u = e.target.closest("[data-usar-receta]");
+        if (u) {
+            conBoton(u, () => usarRecetaBase(u.dataset.usarReceta).catch(manejarError));
+            return;
+        }
         const b = e.target.closest("[data-descargar]");
         if (!b) return;
-        conBoton(b, () => descargarBase(b.dataset.descargar, b.dataset.nombre, b.dataset.formato === "csv" ? "csv" : "xlsx")
+        conBoton(b, () => descargarBase(b.dataset.descargar, b.dataset.nombre, b.dataset.formato === "csv" ? "csv" : "xlsx",
+                                        b.dataset.operaciones === "1")
             .catch(manejarError));
     });
 
