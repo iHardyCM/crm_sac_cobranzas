@@ -1573,7 +1573,8 @@ const AYUDA_FORMATO = {
     xlsx: "Excel: código de la base, cartera, posición, DNI, IdCliente (SISCOB), teléfono, orden en el cliente, score y tramo.",
     marcador: "Excel de predictivo/preview: documento, IdCliente, teléfono, capital, campaña y rango de campaña del cliente, score y tramo (para ordenar por monto). La campaña sale vacía si el cliente no está en la asignación.",
     csv: "CSV para el marcador: IDCLIENTE y TELEFONO.",
-    sms: "Excel SMS (formato MOWA): numero, mensaje (vacío) y dni para subir; capital, deuda total y campañas para armar el texto. Una fila por teléfono, con los montos del cliente.",
+    sms: "Excel SMS (formato MOWA): numero, mensaje (vacío) y dni para subir; capital, campaña (en MiBanco también deuda total y campaña real), contacto del mes y fecha del último CEF para armar el texto. Una fila por teléfono, con los datos del cliente.",
+    ivr: "Excel IVR/TTS: documento y teléfono; capital, campaña, rango de campaña, contacto del mes y fecha del último CEF como opciones.",
     ops: "Excel SMS con operaciones: una fila por teléfono y por operación del cliente, con los montos de cada operación y el número de operación.",
 };
 
@@ -1581,10 +1582,15 @@ function smsMowa() {
     return $("selCanal").value === "SMS" && !!estado.catalogo?.sms_mowa;
 }
 
+function smsOperaciones() {
+    return smsMowa() && !!estado.catalogo?.sms_operaciones;
+}
+
 function prepararFormatos() {
     const sel = $("selFormatoArchivo");
-    const opciones = [["xlsx", smsMowa() ? "Excel SMS (.xlsx)" : "Excel (.xlsx)"], ["csv", "CSV delimitado por comas (.csv)"]];
-    if (smsMowa()) opciones.splice(1, 0, ["xlsx_ops", "Excel SMS con operaciones (.xlsx)"]);
+    const etiqueta = smsMowa() ? "Excel SMS (.xlsx)" : $("selCanal").value === "IVR" ? "Excel IVR/TTS (.xlsx)" : "Excel (.xlsx)";
+    const opciones = [["xlsx", etiqueta], ["csv", "CSV delimitado por comas (.csv)"]];
+    if (smsOperaciones()) opciones.splice(1, 0, ["xlsx_ops", "Excel SMS con operaciones (.xlsx)"]);
     sel.innerHTML = opciones.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
     let recordado = null;
     try { recordado = localStorage.getItem("gb_formato_archivo"); } catch (_) { /* sin almacenamiento: queda Excel */ }
@@ -1597,7 +1603,8 @@ function ayudaFormato() {
     if (!caja) return;
     const v = $("selFormatoArchivo").value;
     const detalle = v === "csv" ? AYUDA_FORMATO.csv : v === "xlsx_ops" ? AYUDA_FORMATO.ops
-        : (smsMowa() ? AYUDA_FORMATO.sms : ["PRED", "PREVIEW"].includes($("selCanal").value) ? AYUDA_FORMATO.marcador : AYUDA_FORMATO.xlsx);
+        : (smsMowa() ? AYUDA_FORMATO.sms : $("selCanal").value === "IVR" ? AYUDA_FORMATO.ivr
+            : ["PRED", "PREVIEW"].includes($("selCanal").value) ? AYUDA_FORMATO.marcador : AYUDA_FORMATO.xlsx);
     caja.textContent = `${AYUDA_FORMATO.base} ${detalle}`;
 }
 

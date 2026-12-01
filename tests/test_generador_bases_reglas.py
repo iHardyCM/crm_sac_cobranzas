@@ -164,11 +164,14 @@ def test_lectura_unica_con_mascara():
     assert tmp[1].startswith("CREATE TABLE #c_CEF_HOY (DNI VARCHAR(50)") and ":" not in tmp[1]
     assert tmp[2].startswith("INSERT INTO #c_CEF_HOY (DNI) SELECT DISTINCT") and ":hoy" in tmp[2]
     assert "TOP 0 t.*, CAST(0 AS BIGINT) AS Fallo INTO #gb_a" in tmp[4] and ":" not in tmp[4]
-    lectura = tmp[5]
-    assert lectura.startswith("INSERT INTO #gb_a") and "WHERE t.IdCartera IN (112)" in lectura and "WITH" not in lectura
+    copia, mascara = tmp[5], tmp[6]
+    assert copia.startswith("INSERT INTO #gb_a") and "WHERE t.IdCartera IN (112)" in copia and "WITH" not in copia
+    assert "#c_" not in copia and ":" not in copia      # la copia de la vista no lleva pasos ni parámetros
+    assert mascara.startswith("UPDATE t SET Fallo = ") and mascara.endswith("FROM #gb_a AS t")
     assert not any("DELETE" in x for x in tmp)          # una sola cartera: no se quitan repetidos
-    assert "FROM #c_CEF_HOY AS x" in lectura and "FROM c_CEF_HOY" not in lectura
-    assert "CAST(1 AS BIGINT)" in lectura and "CAST(2 AS BIGINT)" in lectura and "CAST(4 AS BIGINT)" in lectura
+    assert "FROM #c_CEF_HOY AS x" in mascara and "FROM c_CEF_HOY" not in mascara
+    assert "CAST(1 AS BIGINT)" in mascara and "CAST(2 AS BIGINT)" in mascara and "CAST(4 AS BIGINT)" in mascara
+    assert tmp.index(mascara) < len(tmp) - 1 and tmp[-1].startswith("CREATE CLUSTERED INDEX IX_gb_a")
     assert "DROP TABLE #c_ENVIADO_HOY" in tmp[0]
     emb = r.sql_embudo_temp(c)
     assert "Fallo % 2 = 0" in emb and "Fallo % 8 = 0" in emb
@@ -233,7 +236,7 @@ def test_cartera_combinada_lee_ambas_y_deja_un_telefono():
                              CAT, hoy=date(2026, 11, 16), carteras=[126, 128])
     assert c.combinada and c.carteras == [126, 128]
     tmp = r.sql_materializar(c)
-    assert "WHERE t.IdCartera IN (126, 128)" in tmp[-3]
+    assert "WHERE t.IdCartera IN (126, 128)" in tmp[-4] and tmp[-3].startswith("UPDATE t SET Fallo")
     assert tmp[-2].startswith("WITH x AS") and "PARTITION BY DNI, Telefono" in tmp[-2] and "Fallo = 0" in tmp[-2]
     assert any("g.idCartera IN (126, 128)" in x for x in tmp)
     assert any("d.IdCartera IN (126, 128)" in x for x in tmp)       # enviado hoy: por la cartera de cada fila

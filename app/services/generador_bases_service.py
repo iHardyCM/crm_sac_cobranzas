@@ -273,6 +273,7 @@ def obtener_catalogo(idcartera: int) -> Dict[str, Any]:
     return {"idcartera": idcartera, "carteras": carteras, "campos": campos, "condiciones": condiciones,
             # Excel SMS en formato MOWA (y su variante con operaciones) disponible para esta cartera (01/12/2026)
             "sms_mowa": descargas.tiene_formato_sms(idcartera),
+            "sms_operaciones": descargas.admite_operaciones("SMS", idcartera),
             "canales": reglas.CANALES}
 
 
@@ -413,7 +414,9 @@ def consultar(idcartera: int, receta: Dict, pagina: int = 1, tamano: int = 50) -
             marca("condiciones")
             for sql in reglas.sql_materializar(consulta, condiciones_cache):
                 _ejecutar(conn, sql, consulta.params)
-            marca("lectura")
+                if sql.startswith(f"INSERT INTO {reglas.TEMP_TODO}"):
+                    marca("lectura_vista")      # copiar la vista de la cartera
+            marca("lectura")                    # pasos (filtros, condiciones, zonas) sobre la copia
             fila = _ejecutar(conn, reglas.sql_embudo_temp(consulta), consulta.params).fetchone()
             embudo = reglas.embudo_desde_fila(fila, consulta.pasos)
             base = reglas.sql_seleccion_temp(por_cliente)
@@ -440,13 +443,20 @@ def consultar(idcartera: int, receta: Dict, pagina: int = 1, tamano: int = 50) -
                                      "Prueba con menos filtros a la vez o avísame qué filtros usaste.")
             raise
         finally:
+            # Tras un corte por tiempo el driver cierra la conexión: limpiar no debe tapar el aviso de los 120 s
+            # (antes salía «No se pudo calcular» en vez de «La consulta pasó de 120 segundos…»).
             try:
                 if dbapi is not None:
                     dbapi.timeout = 0
                 conn.execute(text(reglas.sql_borrar_temporales()))
+            except Exception:
+                logger.warning("No se pudieron borrar las temporales del generador (conexión cerrada)")
             finally:
-                if dbapi is not None:
-                    dbapi.timeout = timeout_previo or 0
+                try:
+                    if dbapi is not None:
+                        dbapi.timeout = timeout_previo or 0
+                except Exception:
+                    pass
 
     # Medición (20/11/2026): cuánto cuesta cada etapa por clic, para decidir la optimización con datos reales.
     logger.info("Generador consulta cartera=%s filtros=%s condiciones=%s conteos=%s pagina=%s telefonos=%s tiempos_ms=%s",
@@ -703,6 +713,10 @@ def exportar_base(id_base: int, formato: str = "xlsx", operaciones: bool = False
     # campaña, score y tramo, para poder ordenar por monto. El CSV del marcador no cambia.
     if formato == "xlsx" and descargas.usa_formato_marcador(cabecera.get("Canal")):
         return descargas.exportar_marcador_xlsx(id_base)
+    # SMS (resto de carteras) e IVR/TTS (01/12/2026): opciones de monto y contacto del cliente
+    if formato == "xlsx" and (str(cabecera.get("Canal") or "").upper() == "SMS"
+                              or descargas.usa_formato_ivr(cabecera.get("Canal"))):
+        return descargas.exportar_alterno_xlsx(id_base, cabecera.get("Canal"))
     filas = _filas_archivo(id_base, cabecera["Codigo"])
     if formato == "csv":
         salida_txt = io.StringIO()

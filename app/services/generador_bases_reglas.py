@@ -740,12 +740,17 @@ def sql_materializar(c: ConsultaSql, condiciones_cache: bool = False) -> List[st
     fallo = " + ".join(f"(CASE WHEN (CASE WHEN ({cond.replace('FROM c_', 'FROM #c_')}) THEN 1 ELSE 0 END) = 0 "
                        f"THEN CAST({2 ** i} AS BIGINT) ELSE 0 END)"
                        for i, (_, cond) in enumerate(c.pasos)) or "CAST(0 AS BIGINT)"
+    # 01/12/2026: la vista se copia primero SIN los pasos y la máscara se calcula después sobre la copia. Con todo en
+    # un solo INSERT, en la 133 (184 mil teléfonos) la lectura pasaba de ~4 s sin condiciones a 73–116 s con ellas y
+    # cortaba a los 120 s: el optimizador cruzaba la vista completa con cada subconsulta. Sobre la #tabla ya copiada,
+    # SQL Server conoce cuántas filas hay y cada paso se evalúa una vez por fila.
     return [
         sql_borrar_temporales(),
         *_condiciones_temporales(c, condiciones_cache),
         f"SELECT TOP 0 t.*, CAST(0 AS BIGINT) AS Fallo INTO {TEMP_TODO} FROM score.vw_BaseTrabajo AS t;",
-        f"INSERT INTO {TEMP_TODO} SELECT t.*, {fallo} FROM score.vw_BaseTrabajo AS t "
+        f"INSERT INTO {TEMP_TODO} SELECT t.*, CAST(0 AS BIGINT) FROM score.vw_BaseTrabajo AS t "
         f"WHERE t.IdCartera IN ({lista_carteras(c.carteras)})",
+        f"UPDATE t SET Fallo = {fallo} FROM {TEMP_TODO} AS t",
         *([sql_unico_combinada()] if c.combinada else []),
         f"CREATE CLUSTERED INDEX IX_gb_a ON {TEMP_TODO} (Fallo, DNI);",
     ]

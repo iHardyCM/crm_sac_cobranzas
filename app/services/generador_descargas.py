@@ -1,7 +1,8 @@
 """Formatos de descarga por canal del generador de bases (30/11/2026, pedido de Hardy).
 
-Versión para probar. Por ahora solo la descarga SMS de MiBanco Castigo (cartera 112). Las demás bases conservan el
-Excel de revisión de generador_bases_service.exportar_base.
+Versión para probar. SMS en formato MOWA para todas las carteras (MiBanco 112 con su campaña SISCOB/real y la
+opción «con operaciones»); IVR/TTS con documento, teléfono y opciones; predictivo/preview con el Excel de marcador.
+Todos llevan el contacto del cliente en el mes y la fecha de su último CEF (01/12/2026).
 
 SMS (plantilla MOWA «Plantilla-base-mowa_5.xlsx»): hoja «Hoja1», una fila por teléfono de la base, en el orden de la
 base. El supervisor sube a MOWA solo numero, mensaje y dni; las demás columnas son ayuda para armar el texto del SMS y
@@ -133,6 +134,11 @@ PROVEEDORES_SMS: Dict[int, Dict[str, Any]] = {
 
 
 def tiene_formato_sms(idcartera: Any) -> bool:
+    """Desde el 01/12/2026 todas las carteras bajan SMS en formato MOWA (montos según CAMPANIA_MARCADOR)."""
+    return True
+
+
+def _con_proveedor_sms(idcartera: Any) -> bool:
     try:
         return int(idcartera) in PROVEEDORES_SMS
     except (TypeError, ValueError):
@@ -140,8 +146,9 @@ def tiene_formato_sms(idcartera: Any) -> bool:
 
 
 def admite_operaciones(canal: Any, idcartera: Any) -> bool:
-    """La descarga con operaciones existe para las bases SMS de carteras con proveedor de montos."""
-    return str(canal or "").upper() == "SMS" and tiene_formato_sms(idcartera)
+    """La descarga con operaciones existe para las bases SMS de carteras con proveedor de montos por operación
+    (hoy solo MiBanco 112)."""
+    return str(canal or "").upper() == "SMS" and _con_proveedor_sms(idcartera)
 
 
 # ---------------------------------------------------------------- archivo
@@ -158,10 +165,26 @@ def _numero_telefono(valor: Any):
     return int(texto) if texto.isdigit() else (texto or None)
 
 
+COLUMNAS_CONTACTO = ["contacto_mes", "fecha_ultimo_cef"]
+
+
 def columnas_sms(idcartera: int, con_operaciones: bool = False) -> List[str]:
     proveedor = PROVEEDORES_SMS[int(idcartera)]
     columnas = COLUMNAS_SMS + [proveedor["campania"]] + ([proveedor["alterna"]] if proveedor.get("alterna") else [])
-    return columnas + ([COLUMNA_OPERACION] if con_operaciones else [])
+    return columnas + COLUMNAS_CONTACTO + ([COLUMNA_OPERACION] if con_operaciones else [])
+
+
+# Mejor contacto del cliente en el mes (score.GestionCliente.MgContacto): CEF · CNE · NOC · SIN_TIPO · SG
+NOMBRE_CONTACTO = {"SG": "SIN GESTION", "SIN_TIPO": "SIN TIPO"}
+
+
+def contacto_cliente(f: Dict[str, Any]) -> List[Any]:
+    """[contacto del mes, fecha del último CEF] del cliente (Hardy 01/12: «si tuvo contacto o no, cuándo fue»)."""
+    mg = str(f.get("MgContacto") or "").strip().upper()
+    fecha = f.get("FechaUltimoCef")
+    if hasattr(fecha, "date"):
+        fecha = fecha.date()
+    return [NOMBRE_CONTACTO.get(mg, mg) or None, fecha]
 
 
 def _fila_sms(f: Dict[str, Any], dni: str, m: Dict[str, Any], con_alterna: bool) -> List[Any]:
@@ -169,7 +192,7 @@ def _fila_sms(f: Dict[str, Any], dni: str, m: Dict[str, Any], con_alterna: bool)
             _numero(m.get("capital")), _numero(m.get("deuda")), _numero(m.get("campania"), 0)]
     if con_alterna:
         fila.append(_numero(m.get("alterna"), 0))
-    return fila
+    return fila + contacto_cliente(f)
 
 
 def armar_filas_sms(filas_base: List[Dict[str, Any]], montos: Dict[str, Dict[str, Any]],
@@ -195,7 +218,8 @@ def libro_sms(filas: List[List[Any]], columnas: List[str], con_operaciones: bool
     libro = Workbook(write_only=True)
     hoja = libro.create_sheet("Hoja1")
     hoja.append(columnas)
-    textos = [2] + ([len(columnas) - 1] if con_operaciones else [])    # dni y operación como texto
+    textos = [columnas.index("dni")] + ([len(columnas) - 1] if con_operaciones else [])  # dni y operación: texto
+    fecha = columnas.index("fecha_ultimo_cef") if "fecha_ultimo_cef" in columnas else None
     for fila in filas:
         celdas = list(fila)
         for i in textos:
@@ -203,6 +227,10 @@ def libro_sms(filas: List[List[Any]], columnas: List[str], con_operaciones: bool
                 celda = WriteOnlyCell(hoja, value=str(celdas[i]))
                 celda.number_format = "@"
                 celdas[i] = celda
+        if fecha is not None and celdas[fecha] is not None:
+            celda = WriteOnlyCell(hoja, value=celdas[fecha])
+            celda.number_format = "DD/MM/YYYY"
+            celdas[fecha] = celda
         hoja.append(celdas)
     salida = io.BytesIO()
     libro.save(salida)
@@ -213,7 +241,7 @@ def exportar_sms_xlsx(id_base: int, idcartera: int, con_operaciones: bool = Fals
     proveedor = PROVEEDORES_SMS[int(idcartera)]
     montos_de: Callable = proveedor["montos"]
     with engine_siscob.connect() as conn:
-        filas_base = [dict(f) for f in conn.execute(text(SQL_FILAS_SMS), {"id": id_base}).mappings().all()]
+        filas_base = [dict(f) for f in conn.execute(text(SQL_FILAS_MARCADOR), {"id": id_base}).mappings().all()]
         montos = montos_de(conn)
     filas = armar_filas_sms(filas_base, montos, bool(proveedor.get("alterna")), con_operaciones)
     return libro_sms(filas, columnas_sms(idcartera, con_operaciones), con_operaciones)
@@ -233,13 +261,14 @@ SQL_FILAS_MARCADOR = """
     WITH cli AS (
         SELECT DISTINCT IdCartera, DNI FROM score.BaseDetalle WHERE IdBase = :id
     ), cap AS (
-        SELECT t.IdCartera, t.DNI, MAX(t.Capital) AS Capital
+        SELECT t.IdCartera, t.DNI, MAX(t.Capital) AS Capital, MAX(t.MgContacto) AS MgContacto,
+               MAX(t.FechaUltimoCef) AS FechaUltimoCef
         FROM score.vw_BaseTrabajo AS t
         INNER JOIN cli ON cli.IdCartera = t.IdCartera AND cli.DNI = t.DNI
         GROUP BY t.IdCartera, t.DNI
     )
     SELECT d.Posicion, d.IdCartera, d.DNI, COALESCE(d.IdCliente, u.IdCliente) AS IdCliente, d.Telefono,
-           d.Score, d.Tramo, cap.Capital
+           d.Score, d.Tramo, cap.Capital, cap.MgContacto, cap.FechaUltimoCef
     FROM score.BaseDetalle AS d
     LEFT JOIN score.TelefonoUniverso AS u
            ON u.IdCartera = d.IdCartera AND u.DNI = d.DNI AND u.Telefono = d.Telefono
@@ -421,14 +450,81 @@ def libro_marcador(filas: List[List[Any]]) -> bytes:
 def exportar_marcador_xlsx(id_base: int) -> bytes:
     with engine_siscob.connect() as conn:
         filas_base = [dict(f) for f in conn.execute(text(SQL_FILAS_MARCADOR), {"id": id_base}).mappings().all()]
-        carteras = {int(f["IdCartera"]) for f in filas_base if f.get("IdCartera") is not None}
-        montos = {}
-        for idc in carteras:
-            if "fuente" not in CAMPANIA_MARCADOR.get(idc, {}):
-                continue
-            try:
-                montos[idc] = CAMPANIA_MARCADOR[idc]["fuente"](conn)
-            except Exception:    # la asignación no se pudo leer: el archivo sale igual, con la campaña vacía
-                logger.exception("Campaña de la cartera %s no disponible para la base %s", idc, id_base)
-                montos[idc] = {}
+        montos = _montos_carteras(conn, filas_base, id_base)
     return libro_marcador(armar_filas_marcador(filas_base, montos))
+
+
+
+# ================================================================ SMS (resto de carteras) e IVR/TTS (01/12/2026)
+# Hardy: SMS en formato MOWA para todas las carteras, y en los canales alternos «si tuvo contacto o no, cuándo fue».
+# SMS: numero | mensaje (vacío) | dni | capital | campaña | rango_campaña | contacto_mes | fecha_ultimo_cef
+# IVR/TTS (29/11: «documento, teléfono, opciones»): documento | telefono | las mismas opciones.
+# Montos por cliente como en el Excel de marcador (CAMPANIA_MARCADOR); sin «con operaciones» (solo MiBanco).
+COLUMNAS_OPCIONES = ["capital", "campaña", "rango_campaña"] + COLUMNAS_CONTACTO
+COLUMNAS_SMS_GENERAL = ["numero", "mensaje", "dni"] + COLUMNAS_OPCIONES
+COLUMNAS_IVR = ["documento", "telefono"] + COLUMNAS_OPCIONES
+CANALES_IVR = ("IVR",)
+
+
+def usa_formato_ivr(canal: Any) -> bool:
+    return str(canal or "").upper() in CANALES_IVR
+
+
+def armar_filas_alternas(filas_base: List[Dict[str, Any]], montos_por_cartera: Dict[int, Dict[str, Dict[str, Any]]],
+                         canal: str) -> List[List[Any]]:
+    salida = []
+    for f, marcador in zip(filas_base, armar_filas_marcador(filas_base, montos_por_cartera)):
+        dni, _, telefono, capital, campania, rango = marcador[:6]
+        opciones = [capital, campania, rango] + contacto_cliente(f)
+        if canal == "IVR":
+            salida.append([dni, telefono] + opciones)
+        else:
+            salida.append([_numero_telefono(telefono), None, dni] + opciones)
+    return salida
+
+
+def _montos_carteras(conn, filas_base: List[Dict[str, Any]], id_base: int) -> Dict[int, Dict[str, Dict[str, Any]]]:
+    montos = {}
+    for idc in {int(f["IdCartera"]) for f in filas_base if f.get("IdCartera") is not None}:
+        if "fuente" not in CAMPANIA_MARCADOR.get(idc, {}):
+            continue
+        try:
+            montos[idc] = CAMPANIA_MARCADOR[idc]["fuente"](conn)
+        except Exception:    # la asignación no se pudo leer: el archivo sale igual, con la campaña vacía
+            logger.exception("Campaña de la cartera %s no disponible para la base %s", idc, id_base)
+            montos[idc] = {}
+    return montos
+
+
+def libro_alterno(filas: List[List[Any]], columnas: List[str], hoja_nombre: str) -> bytes:
+    libro = Workbook(write_only=True)
+    hoja = libro.create_sheet(hoja_nombre)
+    hoja.append(columnas)
+    textos = [i for i, c in enumerate(columnas) if c in ("dni", "documento", "telefono")]
+    fecha = columnas.index("fecha_ultimo_cef")
+    for fila in filas:
+        celdas = list(fila)
+        for i in textos:
+            if celdas[i] is not None:
+                celda = WriteOnlyCell(hoja, value=str(celdas[i]))
+                celda.number_format = "@"
+                celdas[i] = celda
+        if celdas[fecha] is not None:
+            celda = WriteOnlyCell(hoja, value=celdas[fecha])
+            celda.number_format = "DD/MM/YYYY"
+            celdas[fecha] = celda
+        hoja.append(celdas)
+    salida = io.BytesIO()
+    libro.save(salida)
+    return salida.getvalue()
+
+
+def exportar_alterno_xlsx(id_base: int, canal: str) -> bytes:
+    canal = "IVR" if usa_formato_ivr(canal) else "SMS"
+    with engine_siscob.connect() as conn:
+        filas_base = [dict(f) for f in conn.execute(text(SQL_FILAS_MARCADOR), {"id": id_base}).mappings().all()]
+        montos = _montos_carteras(conn, filas_base, id_base)
+    filas = armar_filas_alternas(filas_base, montos, canal)
+    if canal == "IVR":
+        return libro_alterno(filas, COLUMNAS_IVR, "BASE")
+    return libro_alterno(filas, COLUMNAS_SMS_GENERAL, "Hoja1")
