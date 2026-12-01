@@ -589,6 +589,15 @@ def generar_base(idcartera: int, receta: Dict, usuario_dni: str) -> Dict[str, An
     momento = datetime.now().replace(microsecond=0)
     asegurar_sac()
 
+    tiempos: Dict[str, int] = {}
+    reloj = time.perf_counter()
+
+    def marca(nombre):
+        nonlocal reloj
+        ahora = time.perf_counter()
+        tiempos[nombre] = int((ahora - reloj) * 1000)
+        reloj = ahora
+
     with engine_siscob.begin() as conn:
         combinada = _combinadas(conn).get(int(idcartera))
         carteras = list(combinada["miembros"]) if combinada else [int(idcartera)]
@@ -596,7 +605,14 @@ def generar_base(idcartera: int, receta: Dict, usuario_dni: str) -> Dict[str, An
         consulta = reglas.construir_consulta(idcartera, receta, catalogo, carteras=carteras,
                                                zonas=hay_zonas(conn, carteras))
         por_cliente = reglas.telefonos_por_cliente(receta)
-        base = reglas.sql_seleccion(consulta, por_cliente)
+        # 01/12/2026: la base sale de la misma copia con máscara que usa la pantalla (consultar), no de una consulta
+        # de una sola pasada sobre la vista con todos los pasos: esa se leía DOS veces (detalle y totales) y era la
+        # parte lenta al generar, aunque la base tuviera 300 teléfonos. Así además sale exactamente lo que se ve.
+        condiciones_cache = asegurar_condiciones(consulta, tiempos)
+        for sql in reglas.sql_materializar(consulta, condiciones_cache):
+            _ejecutar(conn, sql, consulta.params)
+        marca("lectura")
+        base = reglas.sql_seleccion_temp(por_cliente)
 
         # Última actualización buena; en una combinada, la más antigua de sus carteras
         ultima = conn.execute(text(f"""
@@ -620,6 +636,10 @@ def generar_base(idcartera: int, receta: Dict, usuario_dni: str) -> Dict[str, An
                   dict(consulta.params, idbase=id_base))
 
         resumen = _ejecutar(conn, base + SQL_TOTALES, consulta.params).mappings().first()
+        marca("guardar")
+        conn.execute(text(reglas.sql_borrar_temporales()))
+        logger.info("Generador base cartera=%s canal=%s telefonos=%s tiempos_ms=%s",
+                    idcartera, canal, resumen["Telefonos"], tiempos)
 
         if not resumen["Telefonos"]:
             raise RecetaInvalida("La base no tiene teléfonos con estos filtros: no se generó.")

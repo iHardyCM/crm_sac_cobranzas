@@ -665,8 +665,11 @@ def _codigos_sql(codigos: List[str]) -> str:
     return ", ".join(f"N'{x}'" for x in codigos)
 
 
+TEMP_ZONAS = "#zr"
+
+
 def sql_borrar_temporales() -> str:
-    tablas = [TEMP_TODO, TEMP_CLIENTES] + [f"#c_{codigo}" for codigo in CONDICIONES]
+    tablas = [TEMP_TODO, TEMP_CLIENTES, TEMP_ZONAS] + [f"#c_{codigo}" for codigo in CONDICIONES]
     return " ".join(f"IF OBJECT_ID('tempdb..{t}') IS NOT NULL DROP TABLE {t};" for t in tablas)
 
 
@@ -737,9 +740,17 @@ def sql_materializar(c: ConsultaSql, condiciones_cache: bool = False) -> List[st
     if len(c.pasos) > MAX_PASOS:
         raise RecetaInvalida(f"Demasiados filtros a la vez (máximo {MAX_PASOS - 8}).")
     # Las condiciones del día leen sus #tablas (c_X → #c_X)
-    fallo = " + ".join(f"(CASE WHEN (CASE WHEN ({cond.replace('FROM c_', 'FROM #c_')}) THEN 1 ELSE 0 END) = 0 "
-                       f"THEN CAST({2 ** i} AS BIGINT) ELSE 0 END)"
+    # Zonas restringidas (01/12/2026): la vista cruza la ubicación de todos los clientes con LTRIM(RTRIM()) y, evaluada
+    # fila por fila sobre la copia, tomaba 44 s en la 132 sin ningún filtro. Se lee una vez a #zr (con clave) por consulta.
+    usa_zonas = any(VISTA_ZONAS in cond for _, cond in c.pasos)
+    fallo = " + ".join(f"(CASE WHEN (CASE WHEN ({cond.replace('FROM c_', 'FROM #c_').replace(VISTA_ZONAS, TEMP_ZONAS)}) "
+                       f"THEN 1 ELSE 0 END) = 0 THEN CAST({2 ** i} AS BIGINT) ELSE 0 END)"
                        for i, (_, cond) in enumerate(c.pasos)) or "CAST(0 AS BIGINT)"
+    zonas = [
+        f"CREATE TABLE {TEMP_ZONAS} (IdCartera INT NOT NULL, DNI VARCHAR(50) NOT NULL, PRIMARY KEY (IdCartera, DNI));",
+        f"INSERT INTO {TEMP_ZONAS} (IdCartera, DNI) SELECT DISTINCT z.IdCartera, z.DNI FROM {VISTA_ZONAS} AS z "
+        f"WHERE z.IdCartera IN ({lista_carteras(c.carteras)})",
+    ] if usa_zonas else []
     # 01/12/2026: la vista se copia primero SIN los pasos y la máscara se calcula después sobre la copia. Con todo en
     # un solo INSERT, en la 133 (184 mil teléfonos) la lectura pasaba de ~4 s sin condiciones a 73–116 s con ellas y
     # cortaba a los 120 s: el optimizador cruzaba la vista completa con cada subconsulta. Sobre la #tabla ya copiada,
@@ -747,6 +758,7 @@ def sql_materializar(c: ConsultaSql, condiciones_cache: bool = False) -> List[st
     return [
         sql_borrar_temporales(),
         *_condiciones_temporales(c, condiciones_cache),
+        *zonas,
         f"SELECT TOP 0 t.*, CAST(0 AS BIGINT) AS Fallo INTO {TEMP_TODO} FROM score.vw_BaseTrabajo AS t;",
         f"INSERT INTO {TEMP_TODO} SELECT t.*, CAST(0 AS BIGINT) FROM score.vw_BaseTrabajo AS t "
         f"WHERE t.IdCartera IN ({lista_carteras(c.carteras)})",

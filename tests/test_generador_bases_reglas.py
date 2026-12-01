@@ -390,3 +390,19 @@ def test_enviado_hoy_no_cuenta_la_base_que_se_esta_generando():
     # Al generar, el resumen se vuelve a contar después de guardar BaseDetalle; la base nueva aún no tiene código
     # y no debe quitarse a sí misma (28/11/2026: "Score A sin tocar" salía con 0 teléfonos).
     assert "b.Codigo IS NOT NULL" in r._SQL_CONDICION["ENVIADO_HOY"]
+
+
+def test_zonas_se_leen_una_vez_a_temporal():
+    cat = {}
+    c = r.construir_consulta(126, {"filtros": [], "condiciones": []}, cat, hoy=date(2026, 12, 1), zonas=True)
+    tmp = r.sql_materializar(c)
+    crear = [x for x in tmp if x.startswith("CREATE TABLE #zr")]
+    llenar = [x for x in tmp if x.startswith("INSERT INTO #zr")]
+    assert crear and llenar and ":" not in crear[0]
+    assert "score.vw_ClienteZonaRestringida" in llenar[0] and "IdCartera IN (126)" in llenar[0]
+    mascara = next(x for x in tmp if x.startswith("UPDATE t SET Fallo"))
+    assert "FROM #zr AS z" in mascara and "vw_ClienteZonaRestringida" not in mascara
+    assert tmp.index(llenar[0]) < tmp.index(mascara)
+    assert "#zr" in r.sql_borrar_temporales()
+    sin = r.sql_materializar(r.construir_consulta(126, {"filtros": [], "condiciones": []}, cat, hoy=date(2026, 12, 1)))
+    assert not any("#zr" in x for x in sin[1:])
