@@ -247,14 +247,24 @@ def _traduccion(conn, id_entidad: int) -> Dict[str, set]:
 
 
 def _cruce_score(conn, carteras: List[int], dnis: set) -> tuple:
-    """Cuántos clientes del archivo están en la base del score de cada cartera de la entidad
-    (score.BaseTrabajoCliente). El generador solo muestra el segmento a esos clientes."""
+    """Clientes del archivo con score vigente en cada cartera de la entidad.
+
+    BaseTrabajoCliente depende del corte de Analytics y puede ir detrás de la asignación;
+    el generador toma su universo del último TelefonoScore de cada cartera.
+    """
     if not carteras or not dnis:
         return 0, {}
     marcas = ", ".join(f":c{i}" for i in range(len(carteras)))
     filas = conn.execute(text(f"""
-        SELECT DISTINCT IdCartera, LTRIM(RTRIM(CONVERT(VARCHAR(20), DNI))) AS DNI
-        FROM score.BaseTrabajoCliente WHERE IdCartera IN ({marcas})"""),
+        WITH ult AS (
+            SELECT IdCartera, MAX(FechaCorte) AS FechaCorte
+            FROM score.TelefonoScore
+            WHERE IdCartera IN ({marcas})
+            GROUP BY IdCartera
+        )
+        SELECT DISTINCT t.IdCartera, LTRIM(RTRIM(CONVERT(VARCHAR(20), t.DNI))) AS DNI
+        FROM score.TelefonoScore AS t
+        INNER JOIN ult AS u ON u.IdCartera = t.IdCartera AND u.FechaCorte = t.FechaCorte"""),
         {f"c{i}": c for i, c in enumerate(carteras)}).fetchall()
     por_cartera: Dict[int, int] = {}
     vistos = set()

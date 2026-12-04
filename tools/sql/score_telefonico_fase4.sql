@@ -371,6 +371,26 @@ BEGIN
         ) AS v (Campo, Valor, ValorNum)
         WHERE c.FECHA_CORTE = @Fc
           AND (v.Valor IS NOT NULL OR v.ValorNum IS NOT NULL);
+        -- Dato complementario de septiembre de 2026, fijado hasta que se actualice la fuente.
+        -- DOCUMENTO es único por CODMES; no se escoge una fila arbitraria si eso cambia.
+        IF EXISTS (
+            SELECT 1
+            FROM Financiera_OH_Cobranzas.dbo.DATOS_COMPLEMENTARIOS AS d
+            WHERE d.CODMES = 202609
+              AND NULLIF(LTRIM(RTRIM(CONVERT(VARCHAR(20), d.DOCUMENTO))), '') IS NOT NULL
+            GROUP BY LTRIM(RTRIM(CONVERT(VARCHAR(20), d.DOCUMENTO)))
+            HAVING COUNT(*) > 1
+        )
+            THROW 50453, 'DATOS_COMPLEMENTARIOS tiene DOCUMENTO repetido en CODMES 202609; revisar la fuente SIP.', 1;
+
+        INSERT INTO #dato (DNI, Campo, Cuenta, Valor, ValorNum, FechaFuente)
+        SELECT c.DNI, 'ENTIDADES_REPORTANTES', NULL, NULL,
+               TRY_CONVERT(DECIMAL(18, 4), d.CANTIDAD_EMPRESAS), CONVERT(DATE, '20260930', 112)
+        FROM #cli AS c
+        INNER JOIN Financiera_OH_Cobranzas.dbo.DATOS_COMPLEMENTARIOS AS d
+            ON c.DNI = LTRIM(RTRIM(CONVERT(VARCHAR(20), d.DOCUMENTO))) COLLATE DATABASE_DEFAULT
+           AND d.CODMES = 202609
+        WHERE TRY_CONVERT(DECIMAL(18, 4), d.CANTIDAD_EMPRESAS) IS NOT NULL;
         INSERT INTO #dato (DNI, Campo, Cuenta, Valor, ValorNum, FechaFuente)
         SELECT DISTINCT LTRIM(RTRIM(CONVERT(VARCHAR(20), m.DNI))) COLLATE DATABASE_DEFAULT,
                v.Campo, CAST(NULL AS NVARCHAR(60)), v.Valor, v.ValorNum, @Fc
@@ -747,6 +767,7 @@ USING (VALUES
     (N'SCORE_BANCO', N'Score del banco', N'SCB', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'SCORE_FINAL de la asignación.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
     (N'CONVENIO', N'Convenio', N'CONV', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'Como viene en la asignación del banco.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
     (N'RANGO_ENTIDADES', N'Rango de entidades reportantes', N'ENT', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'Entidades que reportan al cliente.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
+    (N'ENTIDADES_REPORTANTES', N'Entidades reportantes', N'ENTR', N'CLIENTE', N'RANGO', N'DATO', NULL, NULL, N'Cantidad de empresas que reportan al cliente en datos complementarios de SIP; permite filtrar por mínimo y máximo.', N'Financiera_OH_Cobranzas.dbo.DATOS_COMPLEMENTARIOS (CODMES = 202609)', N'Período fijo 202609 hasta actualizar la fuente'),
     (N'RANGO_CAPITAL_CUENTA', N'Rango de capital de la cuenta', N'RCC', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'Rango de la cuenta enviado por el banco.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
     (N'RANGO_ETARIO', N'Rango etario', N'EDAD', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'Desde los datos complementarios.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
     (N'ESTADO_CIVIL', N'Estado civil', N'ECIV', N'CLIENTE', N'LISTA', N'DATO', NULL, NULL, N'Desde los datos complementarios.', N'score.BaseTrabajoDato ← corte de Analytics de la cartera (ver score.CampoCartera)', N'Cada actualización de la cartera'),
@@ -953,6 +974,7 @@ USING (VALUES
     (N'CLUSTER_ML', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_PRIORIDAD_HISTORICO', N'CLUSTER_ML'),
     (N'CONTACTO_DIRECTO_MES', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_CLIENTE_BI_HISTORICO', N'FLG_CEF'),
     (N'EN_RESPETO', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_CLIENTE_BI_HISTORICO', N'FLG_EN_RESPETO'),
+    (N'ENTIDADES_REPORTANTES', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.DATOS_COMPLEMENTARIOS', N'CANTIDAD_EMPRESAS (CODMES = 202609; DOCUMENTO = DNI)'),
     (N'ESTADO_SEGUIMIENTO', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_CLIENTE_BI_HISTORICO', N'ESTADO_SEGUIMIENTO_ACTUAL'),
     (N'FECHA_ULTIMO_CEF', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_CLIENTE_BI_HISTORICO', N'FECHA_ULTIMO_CEF'),
     (N'GESTIONES_HUMANAS_MES', 132, N'CLIENTE', N'Financiera_OH_Cobranzas.dbo.TBL_SIP_CLIENTE_BI_HISTORICO', N'Q_GESTIONES_HUMANAS'),
