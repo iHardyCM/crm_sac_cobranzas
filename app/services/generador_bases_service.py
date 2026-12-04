@@ -557,26 +557,61 @@ def _actualizar_una(idcartera: int, usuario_dni: str) -> Dict[str, Any]:
     if ultimo is None:
         raise RuntimeError("La actualización no devolvió resultado.")
     if ultimo.get("Resultado") != "OCUPADA":
-        _vaciar_datos_mes_anterior(idcartera)
+        _despues_de_armar(idcartera)
     return ultimo
 
 
-def _vaciar_datos_mes_anterior(idcartera: int) -> None:
-    """Si el corte de Analytics es de un mes anterior, deja vacíos los campos "del mes" (fase 22, 04/12/2026).
+def _despues_de_armar(idcartera: int) -> None:
+    """Pasos que van después de armar la cartera (el armado borra y reescribe score.BaseTrabajoDato).
 
-    Al llegar la asignación nueva, Analytics no genera corte hasta tenerla cargada: sin esto, el generador mostraría
-    los CEF, gestiones, PDP y pagos de noviembre como si fueran de diciembre. Si el script de la fase 22 no está
-    instalado, solo queda el aviso en el log: la actualización ya terminó y no se revierte.
+    - fase 22 (04/12/2026): si el corte de Analytics es de un mes anterior, vacía los campos "del mes";
+    - fase 23 (04/12/2026): agrega los datos complementarios (ubicación, entidades reportantes, situación
+      laboral) en los campos que la cartera no trae de su propio corte. Así la zona restringida alcanza a
+      124, 132, 133 y 144.
+    Usa score.sp_DespuesDeArmar si está instalado; si no, solo la fase 22. Si falla, queda en el log: la
+    actualización ya terminó y no se revierte.
     """
     try:
-        with engine_siscob.begin() as conn:
-            fila = conn.execute(text("EXEC score.sp_VaciarDatosMesAnterior @IdCartera = :idcartera, @Simular = 0"),
-                                {"idcartera": int(idcartera)}).mappings().first()
-        if fila and (fila.get("ClientesVaciados") or fila.get("DatosDelMesQuitados")):
+        with engine_siscob.connect() as conn:
+            instalado = conn.execute(text("SELECT OBJECT_ID('score.sp_DespuesDeArmar')")).scalar() is not None
+        if instalado:
+            filas = _ejecutar_procedimiento("EXEC score.sp_DespuesDeArmar @IdCartera = ?", int(idcartera))
+            logger.info("Generador cartera=%s: datos del mes y complementarios aplicados %s", idcartera, filas[-1:] or "")
+            return
+        filas = _ejecutar_procedimiento("EXEC score.sp_VaciarDatosMesAnterior @IdCartera = ?, @Simular = 0", int(idcartera))
+        fila = filas[-1] if filas else {}
+        if fila.get("ClientesVaciados") or fila.get("DatosDelMesQuitados"):
             logger.info("Generador cartera=%s: corte de mes anterior, datos del mes vaciados clientes=%s datos=%s",
                         idcartera, fila.get("ClientesVaciados"), fila.get("DatosDelMesQuitados"))
     except Exception:
-        logger.exception("Generador cartera=%s: no se pudo aplicar sp_VaciarDatosMesAnterior", idcartera)
+        logger.exception("Generador cartera=%s: no se pudieron aplicar los pasos posteriores al armado", idcartera)
+
+
+def _ejecutar_procedimiento(sql: str, *parametros) -> List[Dict[str, Any]]:
+    """Ejecuta un procedimiento y lee TODOS sus resultados: en SQL Server, si quedan resultados sin leer,
+    el resto del procedimiento puede no ejecutarse. Devuelve la última fila de cada resultado."""
+    conexion = engine_siscob.raw_connection()
+    dbapi = getattr(conexion, "driver_connection", None) or conexion.connection
+    salida: List[Dict[str, Any]] = []
+    try:
+        dbapi.autocommit = True   # los procedimientos manejan sus transacciones
+        cursor = dbapi.cursor()
+        cursor.execute(sql, *parametros)
+        while True:
+            if cursor.description:
+                columnas = [c[0] for c in cursor.description]
+                filas = cursor.fetchall()
+                if filas:
+                    salida.append({k: _json(v) for k, v in zip(columnas, filas[-1])})
+            if not cursor.nextset():
+                break
+        cursor.close()
+    finally:
+        try:
+            dbapi.autocommit = False
+        finally:
+            conexion.close()
+    return salida
 
 
 # ---------------------------------------------------------------- generar base
