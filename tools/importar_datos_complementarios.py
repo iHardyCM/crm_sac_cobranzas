@@ -55,8 +55,8 @@ def main() -> int:
 
     try:
         if a.revisar:
-            tabla, avisos, detalle = imp.preparar(archivos)
-            codmes = a.codmes or imp.codmes_de_nombre(archivos[0][0])
+            tabla, avisos, detalle, _ = imp.preparar(archivos)
+            codmes = a.codmes or imp.codmes_de_nombre(archivos[0][0]) or imp.periodo_actual()
             print(f"CODMES {codmes} · {len(tabla)} DNI")
             for d in detalle:
                 print(f"  {d['Archivo']}: {d['Filas']} filas")

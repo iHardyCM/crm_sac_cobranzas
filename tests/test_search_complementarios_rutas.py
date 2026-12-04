@@ -113,14 +113,17 @@ def test_carga_inventada_toma_periodo_y_cruza_sin_exigir_cartera():
     archivo = _excel(COLUMNAS_COMPATIBLES, [[fila[c] for c in COLUMNAS_COMPATIBLES]])
     original = importador.importar
     with _sesion() as (cliente, cabeceras), \
-         patch.object(importador, "importar", side_effect=lambda *args: original(*args, engine=_Motor())):
+         patch.object(importador, "importar", side_effect=lambda *args: original(*args, engine=_Motor())), \
+         patch.object(importador, "aplicar_al_generador", return_value="INICIADA"):
         respuesta = cliente.post("/search/complementarios", headers=cabeceras,
                                  files={"archivos": ("ibk_202612primero_exc.xlsx", archivo)})
     assert respuesta.status_code == 200, respuesta.text
     datos = respuesta.json()
     assert datos["Codmes"] == 202612 and datos["Dni"] == 1
     assert datos["Carteras"] is None
-    assert datos["Archivos"] == [{"Archivo": "ibk_202612primero_exc.xlsx", "Filas": 1}]
+    assert datos["Archivos"] == [{"Archivo": "ibk_202612primero_exc.xlsx", "Formato": "EXE", "Filas": 1}]
+    assert datos["Resultados"] is None
+    assert datos["AplicacionGenerador"] == "INICIADA"
     assert datos["CrucePorCartera"] == [{"IdCartera": 126, "ClientesCartera": 3916, "EnLaCarga": 1}]
 
 

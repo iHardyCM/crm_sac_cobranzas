@@ -141,6 +141,53 @@ juntas y a veces no. El dato es por DNI. La pantalla puede ofrecer marcar carter
 **Terminado cuando** hay pruebas de ruta (401 sin sesión, 403 sin permiso, 400 con un archivo que no es el
 formato) y la pantalla carga un archivo de prueba inventado.
 
+### T7 · Pantalla Search rediseñada: subir el archivo de Search y salir con todo (04/12/2026, prioridad de Hardy)
+**Qué pasó:** Hardy subió un `Busqueda_*.xlsx` (el archivo que entrega Search, con hojas BUSQUEDA PERSONAL,
+Telefonos, ESSALUD...) y salió "solo se reconocieron 4 columnas". La pantalla solo aceptaba la salida del exe.
+Además pidió que el período tome el mes en curso y que la pantalla mejore sustancialmente.
+
+**Backend (ya hecho por Claude; no cambies sus reglas):**
+- `POST /search/complementarios` acepta **el archivo crudo de Search** (uno o varios de la misma búsqueda) y
+  también la salida del exe. Lo crudo se convierte con `search_complementario` (las reglas del exe). Responde:
+  - lo de antes (`Codmes`, `Dni`, `Insertados`, `Reemplazados`, `CrucePorCartera`, `Avisos`);
+  - `Archivos[].Formato`: `SEARCH` o `EXE`;
+  - `Resultados` (solo si hubo archivos crudos): `Token`, `Telefonos` = `{"TODO": {telefonos, dni},
+    "RECIENTES_36": {...}, "RECIENTES_24": {...}}`, `TelefonosDescartados`, `DniResumen`, `VenceEnHoras` (24);
+  - `AplicacionGenerador`: `INICIADA` o `EN_COLA`. Lo cargado se aplica al generador de fondo (recarga
+    `score.DatoComplementario` y lo agrega a todas las carteras; tarda unos minutos).
+  - **Tiempo:** unos 30 s por archivo de 20 mil DNI, más el guardado. Dos archivos ≈ 1 a 1,5 min.
+  - Sin `codmes`: se toma del nombre del archivo y, si no lo trae, el **mes en curso**.
+- `GET /search/complementarios/{token}/telefonos.xlsx?opcion=TODO|RECIENTES|ANTIGUOS&meses=24|36&excluir_ficticios=true`:
+  Excel con hoja "Carga" (IDCLIENTE, TELEFONO, ORIGEN, TIPOCONTACTO, PRIORIDAD) y hoja "Descartes" con su motivo.
+- `GET /search/complementarios/{token}/resumen.xlsx`: datos complementarios en el formato del exe (reemplaza al `primero_exc.xlsx`).
+  - Las dos descargas son solo de quien cargó (o perfil global) y vencen a las 24 h: 404 → "La carga venció; vuelve a subir los archivos".
+- `GET /search/complementarios/aplicacion`: `{en_curso, pendiente, inicio, fin, error}`.
+- `GET /search/complementarios/cobertura`: por cartera `{IdCartera, Clientes, ConDato, SinDato, UltimaBusqueda}`.
+- `GET /search/complementarios/dni-sin-dato.zip?carteras=126,128,133`: zip con `.txt` de hasta 20 mil DNI
+  (sin cabecera, un DNI por línea) de los clientes sin datos complementarios, listos para Search.
+
+**Pantalla (`search.html` / `search.js` / `search.css`), de arriba abajo:**
+1. **Cobertura por cartera** (`/cobertura`): tabla con cartera, clientes, con dato (% con barra), sin dato y
+   última búsqueda (AAAAMM → "dic 2026"). Casillas para elegir carteras y botón
+   **"Descargar DNI para Search"** (`dni-sin-dato.zip`). Sugerir marcadas 126, 128 y 133 juntas si se elige una
+   de ellas (llegan juntas), pero dejar desmarcar.
+2. **Subir resultado de Search:**
+   - zona de arrastre o botón, varios archivos; texto: "Archivos de Search (Busqueda_*.xlsx) o salida del exe";
+   - **Período prellenado con el mes en curso** (AAAAMM, editable); si el primer archivo trae AAAAMM en el nombre, usar ese;
+   - carteras de referencia opcionales (como hoy);
+   - al cargar: botón deshabilitado, "Procesando… unos 30 s por archivo" y un contador de tiempo.
+3. **Resultado de la carga** (tarjeta):
+   - DNI cargados / reemplazados, avisos (plegables si son muchos), cruce por cartera con %;
+   - si hay `Resultados`: bloque **"Teléfonos para cargar en SISCOB"** con tres opciones (Todo / Últimos 36 meses /
+     Últimos 24 meses), cada una con su conteo de teléfonos y DNI, casilla "Quitar ficticios" (marcada) y botón de
+     descarga; botón **"Datos complementarios (formato exe)"**; nota "Disponible por 24 horas";
+   - estado de la aplicación al generador: consultar `/aplicacion` cada 10 s mientras `en_curso`; mostrar
+     "Aplicando al generador…" y luego "Listo: actualiza la cartera en el generador para ver los datos" o el error.
+4. **Datos ya cargados** (como hoy), con el período en texto ("dic 2026").
+
+**Terminado cuando:** pruebas JS de período por defecto (mes en curso y desde el nombre), del bloque de teléfonos
+con `Resultados` y sin él (salida del exe), de la cobertura y del aviso de 24 h. `?v=` actualizado.
+
 ### T5 · Nota de cierre
 Al final de este documento:
 - qué quedó;
