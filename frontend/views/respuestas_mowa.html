@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/respuestas_mowa.css?v=cb7407c653">
+    <link rel="stylesheet" href="../css/respuestas_mowa.css?v=34931b262a">
 </head>
 <body>
 <main class="mowa-main">
@@ -28,7 +28,7 @@
         <button type="button" id="mowaSinAtender" class="mowa-sin-atender" disabled aria-describedby="mowaSinAtenderDetalle">
             <span>Clientes sin atender</span>
             <strong id="mowaSinAtenderTotal">—</strong>
-            <small id="mowaSinAtenderDetalle">Clientes activos con respuestas sin gestión SISCOB posterior</small>
+            <small id="mowaSinAtenderDetalle">Sin gestión, solo NOC o solo SMS desde el CRM</small>
             <em id="mowaSinAtenderAccion">Descargar Excel de pendientes</em>
         </button>
         <form id="mowaFiltros" class="mowa-panel mowa-filtros">
@@ -57,17 +57,17 @@
     </div>
 
     <section class="mowa-resumen" aria-label="Resumen de respuestas">
-        <button type="button" id="mowaCardPendientes" class="mowa-card-pendientes" aria-label="Filtrar clientes sin gestión posterior"><span id="mowaCardPendientesTitulo">Sin gestión posterior (rango)</span><strong id="mowaPendientes">—</strong><small id="mowaCardAlcance">Según carteras autorizadas</small></button>
+        <button type="button" id="mowaCardPendientes" class="mowa-card-pendientes" aria-label="Filtrar clientes por atender"><span id="mowaCardPendientesTitulo">Por atender (rango)</span><strong id="mowaPendientes">—</strong><small id="mowaCardAlcance">Según carteras autorizadas</small></button>
         <article><span>Clientes atendidos</span><strong id="mowaAtendidas">—</strong></article>
-        <article><span>Contactos sin vincular</span><strong id="mowaSinVincular">—</strong></article>
         <article><span>Clientes sin verificar</span><strong id="mowaSinVerificar">—</strong></article>
     </section>
 
     <section class="mowa-panel" id="mowaDetalle">
         <div class="mowa-tabla-cabecera">
-            <div><h3>Detalle de respuestas</h3><p id="mowaAlcance">Selecciona un rango y consulta.</p></div>
+            <div><h3 id="mowaDetalleTitulo">Detalle de respuestas</h3><p id="mowaAlcance">Selecciona un rango y consulta.</p></div>
             <div class="mowa-controles">
-                <label>Estado <select id="mowaEstado"><option value="">Todos</option><option value="PENDIENTE">Pendientes</option><option value="ATENDIDA">Atendidas</option><option value="SIN_VINCULAR">Sin vincular</option><option value="SIN_VERIFICAR">Sin verificar</option></select></label>
+                <label>Estado <select id="mowaEstado"><option value="">Todos</option><option value="POR_ATENDER">Por atender</option><option value="PENDIENTE">Sin gestión</option><option value="INTENTADA">Intentada (NOC)</option><option value="RESPONDIDA_SMS">Respondida por SMS</option><option value="ATENDIDA">Atendida</option><option value="SIN_VERIFICAR">Sin verificar</option></select></label>
+                <label id="mowaTipoGestionControl">Gestión posterior <select id="mowaTipoGestion"><option value="">Todas</option><option value="CEF">CEF</option><option value="CNE">CNE</option><option value="NOC">NOC · oportunidad</option><option value="SIN_CLASIFICAR">Sin clasificar</option></select></label>
                 <label id="mowaAsignacionControl" hidden>Asignación <select id="mowaAsignacionFiltro"><option value="">Todas</option><option value="SIN_ASIGNAR">Sin asignar</option><option value="ASIGNADAS">Asignadas</option></select></label>
                 <label>Cartera <select id="mowaCartera"><option value="">Todas</option></select></label>
                 <label>Orden <select id="mowaOrden"><option value="reciente">Más recientes</option><option value="antiguo">Más antiguas</option><option value="pendiente">Pendientes primero</option><option value="cliente">Cliente A-Z</option></select></label>
@@ -90,6 +90,11 @@
         </div>
         <div class="mowa-paginacion"><span id="mowaPaginacion">—</span><button type="button" id="mowaAnterior" disabled>Anterior</button><button type="button" id="mowaMas" disabled>Siguiente</button></div>
     </section>
+    <section id="mowaAtendidosSeccion" class="mowa-panel mowa-atendidos-seccion" hidden>
+        <div class="mowa-tabla-cabecera"><div><h3>Atendidos <span id="mowaBandejaAtendidosCuenta">0</span></h3><p>Clientes que siguen asignados después de una gestión posterior.</p></div></div>
+        <div id="mowaAtendidosLista" class="mowa-atendidos-lista"></div>
+        <div class="mowa-paginacion"><span id="mowaAtendidosPaginacion">—</span><button type="button" id="mowaAtendidosAnterior" disabled>Anterior</button><button type="button" id="mowaAtendidosMas" disabled>Siguiente</button></div>
+    </section>
     <dialog id="mowaChat" class="mowa-chat" aria-labelledby="mowaChatTitulo">
         <div class="mowa-chat-cabecera"><div><h3 id="mowaChatTitulo">Conversación SMS</h3><small id="mowaChatSubtitulo"></small></div><button type="button" id="mowaChatCerrar" aria-label="Cerrar conversación">×</button></div>
         <div id="mowaChatMensajes" class="mowa-chat-mensajes"></div>
@@ -99,7 +104,7 @@
             <div class="mowa-chat-acciones"><small id="mowaChatCaracteres">0/160</small><button type="submit" id="mowaChatEnviar">Enviar SMS</button></div>
             <small id="mowaChatAviso" role="status" aria-live="polite"></small>
         </form>
-        <p class="mowa-chat-nota">El historial busca campañas de este cliente y celular dentro del rango consultado; un SMS de una campaña anterior requiere ampliar el rango. Enviar un SMS no registra una gestión en SISCOB ni cambia el estado pendiente.</p>
+        <p class="mowa-chat-nota">El historial busca campañas de este cliente y celular dentro del rango consultado; un SMS de una campaña anterior requiere ampliar el rango. Si el envío queda registrado en el CRM, aparecerá como respondido por SMS; aún falta registrar la gestión en SISCOB.</p>
     </dialog>
     <dialog id="mowaAsignarModal" class="mowa-asignar-modal" aria-labelledby="mowaAsignarTitulo">
         <form id="mowaAsignarForm">
@@ -117,7 +122,7 @@
     </dialog>
     <dialog id="mowaControlModal" class="mowa-control-modal" aria-labelledby="mowaControlTitulo">
         <div class="mowa-carteras-cabecera">
-            <div><h3 id="mowaControlTitulo">Control de asignaciones</h3><p>Clientes con SMS sin gestión posterior en tus carteras</p></div>
+            <div><h3 id="mowaControlTitulo">Control de asignaciones</h3><p>Clientes por atender: sin gestión, solo NOC o solo SMS desde el CRM</p></div>
             <button type="button" id="mowaControlCerrar" aria-label="Cerrar control de asignaciones">×</button>
         </div>
         <div class="mowa-control-cuerpo">
@@ -127,11 +132,12 @@
             </div>
             <div id="mowaControlAviso" class="mowa-control-aviso" role="status" aria-live="polite">Abre el panel para cargar la distribución.</div>
             <div class="mowa-control-metricas">
-                <button type="button" data-control-agente="TODOS"><span>Clientes pendientes</span><strong id="mowaControlTotal">—</strong><small>Con gestión SISCOB por registrar</small></button>
+                <button type="button" data-control-agente="TODOS"><span>Clientes por atender</span><strong id="mowaControlTotal">—</strong><small>Sin atención posterior confirmada</small></button>
                 <button type="button" data-control-agente="SIN_ASIGNAR"><span>Sin asignar</span><strong id="mowaControlSinAsignar">—</strong><small>Listos para repartir</small></button>
                 <div><span>Asignados</span><strong id="mowaControlAsignados">—</strong><small>En bandejas de agentes</small></div>
                 <div><span>Antiguos</span><strong id="mowaControlAntiguos">—</strong><small>Recibidos hace 2 días o más</small></div>
             </div>
+            <p id="mowaControlEstados" class="mowa-control-estados">Sin gestión: — · Intentados NOC: — · Respondidos por SMS: — · Atendidos asignados: —</p>
             <div class="mowa-control-lista-cabecera"><h4>Carga por agente</h4><span id="mowaControlAlcance">—</span></div>
             <div id="mowaControlAgentes" class="mowa-control-agentes"></div>
             <div id="mowaControlSync" class="mowa-control-sync"></div>
@@ -148,10 +154,10 @@
         </div>
         <p id="mowaCarterasNota" class="mowa-carteras-nota">Selecciona una cartera para ver sus pendientes acumulados.</p>
     </dialog>
-    <p class="mowa-nota">Las respuestas se leen de la última carga de Mowa a CobAuto. Administradores y jefes pueden iniciarla con «Actualizar SMS»: busca campañas nuevas en los días elegidos y revisa todas las campañas conocidas de hasta 60 días; la hora de actualización figura arriba a la derecha. Cada cliente se muestra una vez con sus respuestas del rango, filtradas por fecha de recepción. «Clientes sin atender» cuenta, sin límite de fecha, a los clientes activos con al menos una respuesta sin gestión SISCOB posterior, y su Excel trae solo esas respuestas pendientes. Exportar Excel incluye todos los resultados filtrados de la tabla, no solo la página visible. Las respuestas de clientes inactivos en SISCOB no se muestran (se indica cuántas se ocultaron). El estado Mowa se muestra aparte. «Atendida» no confirma que se haya respondido el contenido del SMS.</p>
+    <p class="mowa-nota">Las respuestas se leen de la última carga de Mowa a CobAuto. Administradores y jefes pueden iniciarla con «Actualizar SMS»: busca campañas nuevas en los días elegidos y revisa todas las campañas conocidas de hasta 60 días; la hora de actualización figura arriba a la derecha. Cada cliente se muestra una vez con sus respuestas del rango, filtradas por fecha de recepción. «Clientes sin atender» cuenta, sin límite de fecha, a los clientes activos sin gestión posterior, con solo intentos NOC o con SMS respondido desde el CRM sin gestión registrada. Exportar Excel incluye todos los resultados filtrados de la tabla, no solo la página visible. Las respuestas de clientes inactivos en SISCOB no se muestran (se indica cuántas se ocultaron). El estado Mowa se muestra aparte. «Atendida» no confirma que se haya respondido el contenido del SMS.</p>
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
-<script src="../js/app_layout.js?v=a1d4837e70"></script>
-<script src="../js/respuestas_mowa.js?v=cb7407c653"></script>
+<script src="../js/app_layout.js?v=a8c7dd03a3"></script>
+<script src="../js/respuestas_mowa.js?v=49fb8d3e4b"></script>
 </body>
 </html>

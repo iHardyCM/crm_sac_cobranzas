@@ -23,8 +23,34 @@ class _Resultado:
 class _Conexion:
     def __init__(self, filas): self.filas = filas
     def execute(self, _sql, _params):
-        assert "SELECT TOP 1 G.IdGestion, G.Fecha, G.Hora, G.Gestion" in str(_sql)
-        return _Resultado(self.filas)
+        if "FROM SISCOB.dbo.CLIENTE CL" in str(_sql):
+            return _Resultado(self.filas)
+        assert "G.telefono = V.Telefono" in str(_sql)
+        salida = []
+        for clave, recibido in _params.items():
+            if not clave.startswith("recibido"):
+                continue
+            indice = int(clave[8:])
+            cliente = next((c for c in self.filas if c["idcliente"] == _params[f"cliente{indice}"]
+                            and c["idcartera"] == _params[f"cartera{indice}"]), None)
+            if not cliente:
+                continue
+            telefono = cliente.get("gestion_telefono")
+            fecha = cliente.get("gestion_fecha")
+            hora = cliente.get("gestion_hora")
+            momento = mowa._fecha_gestion(fecha, hora)
+            coincide = telefono is None or telefono == _params[f"telefono{indice}"]
+            if not coincide or not fecha:
+                continue
+            desconocida = bool(momento is None and fecha.date() == recibido.date())
+            if desconocida or (momento and momento > recibido) or (momento is None and fecha.date() > recibido.date()):
+                salida.append({"Fila": indice, "gestion_id": cliente.get("gestion_id") if not desconocida else None,
+                               "gestion_fecha": fecha, "gestion_hora": hora,
+                               "gestion_texto": cliente.get("gestion_texto"),
+                               "gestion_tipo": cliente.get("gestion_tipo"),
+                               "gestion_indicador": cliente.get("gestion_indicador"),
+                               "gestion_hora_desconocida": cliente.get("gestion_id") if desconocida else None})
+        return _Resultado(salida)
 
 
 class _Motor:
@@ -54,13 +80,15 @@ class RespuestasMowaTests(unittest.TestCase):
 
     def test_clasificacion_respeta_hora_y_no_atribuye_telefono(self):
         clientes = [
-            {"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "Cliente A", "gestion_id": 41, "gestion_texto": "Se llamó al cliente", "gestion_fecha": datetime(2026,11,19), "gestion_hora": "10:16:00"},
+            {"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "Cliente A", "gestion_id": 41, "gestion_texto": "Se llamó al cliente", "gestion_tipo": "NOC", "gestion_indicador": "No contesta", "gestion_fecha": datetime(2026,11,19), "gestion_hora": "10:16:00"},
             {"dni": "87654321", "idcliente": 12, "idcartera": 126, "cliente": "Cliente B", "gestion_fecha": datetime(2026,11,19), "gestion_hora": "10:14:00"},
         ]
         with patch.object(mowa, "_get_json", return_value=self.respuestas), patch.object(mowa, "engine_siscob", _Motor(clientes)):
             filas = mowa._respuestas_de_campana("COMPARVIGENTE", "dummy", self.campana)
             mowa._enriquecer_clientes(filas, {126})
-        self.assertEqual([r["estado"] for r in filas], ["ATENDIDA", "PENDIENTE", "SIN_VINCULAR"])
+        # Solo un NOC después de la respuesta: intentada, no atendida (regla de Hardy, 04/12/2026).
+        self.assertEqual([r["estado"] for r in filas], ["INTENTADA", "PENDIENTE", "SIN_VINCULAR"])
+        self.assertEqual(filas[0]["intentos_noc"], 1)
         self.assertEqual(filas[0]["idcliente"], 11)
         self.assertEqual(filas[0]["mensaje_enviado"], "Mensaje enviado A")
         self.assertEqual(filas[0]["mensaje_enviado_fecha"], "2026-11-19T10:00:30")
@@ -68,6 +96,8 @@ class RespuestasMowaTests(unittest.TestCase):
         self.assertEqual(filas[0]["estado_mowa_etiqueta"], "ASESORAMIENTO")
         self.assertEqual(filas[0]["gestion_posterior_texto"], "Se llamó al cliente")
         self.assertEqual(filas[0]["gestion_posterior_id"], 41)
+        self.assertEqual((filas[0]["gestion_posterior_tipo"], filas[0]["gestion_posterior_indicador"]),
+                         ("NOC", "No contesta"))
         self.assertIsNone(filas[2]["idcliente"])
 
     def test_sin_cartera_mowa_y_sin_gestion_es_pendiente_si_dni_es_unico(self):
@@ -86,9 +116,45 @@ class RespuestasMowaTests(unittest.TestCase):
         self.assertEqual(filas[0]["idcartera"], 126)
         self.assertIn("Cuenta Mowa y DNI", filas[0]["vinculo"])
 
+    def test_gestion_de_otro_telefono_no_atiende_respuesta(self):
+        fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 126,
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
+        clientes = [{"dni": "12345678", "idcliente": 11, "idcartera": 126,
+                     "cliente": "A", "gestion_id": 42, "gestion_telefono": 999333444,
+                     "gestion_fecha": datetime(2026, 11, 19), "gestion_hora": "10:16:00"}]
+        with patch.object(mowa, "engine_siscob", _Motor(clientes)):
+            mowa._enriquecer_clientes([fila], {126})
+        self.assertEqual(fila["estado"], "PENDIENTE")
+        self.assertIsNone(fila.get("gestion_posterior_id"))
+
+    def test_gestion_del_mismo_dia_sin_hora_no_se_declara_atendida(self):
+        fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 126,
+                "telefono": "51999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
+        clientes = [{"dni": "12345678", "idcliente": 11, "idcartera": 126,
+                     "cliente": "A", "gestion_id": 42, "gestion_fecha": datetime(2026, 11, 19),
+                     "gestion_hora": None}]
+        with patch.object(mowa, "engine_siscob", _Motor(clientes)):
+            mowa._enriquecer_clientes([fila], {126})
+        self.assertEqual(fila["estado"], "SIN_VERIFICAR")
+        self.assertIn("sin hora", fila["motivo"])
+
+    def test_vista_solo_incluye_clientes_activos_vinculados(self):
+        filas = [
+            {"cuenta": "COMPARVIGENTE", "dni": "12345678", "idcliente": 11,
+             "idcartera": 126, "estado": "PENDIENTE", "recibido": "2026-11-19T10:15:00"},
+            {"cuenta": "COMPARVIGENTE", "dni": "", "idcliente": None,
+             "idcartera": None, "estado": "SIN_VINCULAR", "recibido": "2026-11-19T10:16:00"},
+        ]
+        with patch.object(mowa, "_enriquecer_clientes"):
+            visibles, _, _ = mowa.clasificar_respuestas(filas, None, [])
+        self.assertEqual(len(visibles), 1)
+        self.assertEqual(visibles[0]["idcliente"], 11)
+
     def test_cuenta_compartida_no_fabrica_coincidencia_unica_por_permiso(self):
         fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 0,
-                "recibido": "2026-11-19T10:15:00", "estado": "SIN_VINCULAR", "idcartera": None}
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00", "estado": "SIN_VINCULAR", "idcartera": None}
         clientes = [
             {"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "A", "gestion_fecha": None, "gestion_hora": None},
             {"dni": "12345678", "idcliente": 12, "idcartera": 128, "cliente": "B", "gestion_fecha": None, "gestion_hora": None},
@@ -137,8 +203,8 @@ class RespuestasMowaTests(unittest.TestCase):
 
     def test_cuenta_compartida_filtra_respuestas_de_otra_cartera(self):
         filas = [
-            {"cuenta":"COMPARVIGENTE", "campana_id":1, "id":"1", "mensaje_id":"1", "recibido":"2026-11-19T10:00:00", "texto":"A", "dni":"1", "idcartera":126},
-            {"cuenta":"COMPARVIGENTE", "campana_id":1, "id":"2", "mensaje_id":"2", "recibido":"2026-11-19T10:00:00", "texto":"B", "dni":"2", "idcartera":128},
+            {"cuenta":"COMPARVIGENTE", "campana_id":1, "id":"1", "mensaje_id":"1", "recibido":"2026-11-19T10:00:00", "texto":"A", "dni":"1", "idcliente":1, "idcartera":126},
+            {"cuenta":"COMPARVIGENTE", "campana_id":1, "id":"2", "mensaje_id":"2", "recibido":"2026-11-19T10:00:00", "texto":"B", "dni":"2", "idcliente":2, "idcartera":128},
         ]
         with patch.object(mowa, "_cuentas_visibles", return_value=[("COMPARVIGENTE", (126,128), "dummy")]), \
              patch.object(mowa, "_campanas", return_value=[("COMPARVIGENTE", "dummy", {"campaign_id":1})]), \
@@ -150,9 +216,9 @@ class RespuestasMowaTests(unittest.TestCase):
     def test_supervisor_124_solo_recibe_su_cartera_y_jefe_recibe_ambas(self):
         filas = [
             {"cuenta":"COMPARCARTIGO", "campana_id":1, "id":"1", "mensaje_id":"1",
-             "recibido":"2026-11-19T10:00:00", "texto":"A", "dni":"1", "idcartera":124},
+             "recibido":"2026-11-19T10:00:00", "texto":"A", "dni":"1", "idcliente":1, "idcartera":124},
             {"cuenta":"COMPARCARTIGO", "campana_id":1, "id":"2", "mensaje_id":"2",
-             "recibido":"2026-11-19T10:00:00", "texto":"B", "dni":"2", "idcartera":126},
+             "recibido":"2026-11-19T10:00:00", "texto":"B", "dni":"2", "idcliente":2, "idcartera":126},
         ]
         with patch.object(mowa, "_cuentas_visibles", return_value=[("COMPARCARTIGO", (124,), "dummy")]), \
              patch.object(mowa, "_campanas", return_value=[("COMPARCARTIGO", "dummy", {"campaign_id":1})]), \
@@ -178,10 +244,12 @@ class RespuestasMowaTests(unittest.TestCase):
             cid = campana["campaign_id"]
             return [{"cuenta": "INTERBANK_BC", "campana_id": cid, "id": str(cid),
                      "mensaje_id": str(cid), "recibido": "2026-11-19T10:00:00",
-                     "texto": f"Respuesta {cid}", "dni": "", "idcartera": None}]
+                     "texto": f"Respuesta {cid}", "dni": str(cid),
+                     "idcliente": cid + 1, "idcartera": 117}]
         with patch.object(mowa, "_cuentas_visibles", return_value=[("INTERBANK_BC", (117,), "a")]), \
              patch.object(mowa, "_campanas", return_value=campanas) as buscar, \
              patch.object(mowa, "_respuestas_de_campana", side_effect=respuesta) as respuestas, \
+             patch.object(mowa, "_enriquecer_clientes"), \
              patch.object(mowa, "MAX_CAMPANAS", 2):
             primera = mowa.consultar_respuestas(date(2026,11,19), date(2026,11,19), None,
                                                 usuario_id="admin")
@@ -391,7 +459,8 @@ class RespuestasMowaTests(unittest.TestCase):
 
     def test_registro_inactivo_anterior_en_misma_cartera_no_vuelve_ambiguo(self):
         fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 0,
-                "recibido": "2026-11-19T10:15:00", "estado": "SIN_VINCULAR", "idcartera": None}
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
         clientes = [
             {"dni": "12345678", "idcliente": 10, "idcartera": 126, "cliente": "Viejo",
              "estado_cliente": "R", "gestion_fecha": None, "gestion_hora": None},
@@ -462,3 +531,71 @@ class RespuestasMowaTests(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+
+class GestionPosteriorPorTipoTests(unittest.TestCase):
+    """Estado de la respuesta según la mejor gestión posterior y el SMS enviado desde el CRM (04/12/2026)."""
+
+    def _clasificar(self, gestion: dict, envio: dict | None = None):
+        fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 126,
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
+        cliente = [{"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "A",
+                    "gestion_fecha": None, "gestion_hora": None}]
+        with patch.object(mowa, "engine_siscob", _Motor(cliente)), \
+             patch.object(mowa, "_gestiones_posteriores", return_value={0: gestion} if gestion else {}), \
+             patch.object(mowa, "_respuestas_crm_posteriores", return_value={0: envio} if envio else {}):
+            mowa._enriquecer_clientes([fila], {126})
+        return fila
+
+    def test_cef_atiende(self):
+        fila = self._clasificar({"gestion_id": 7, "gestion_fecha": datetime(2026, 11, 19), "gestion_hora": "11:00:00",
+                                 "gestion_tipo": "CEF", "gestiones_posteriores": 3, "intentos_noc": 2})
+        self.assertEqual((fila["estado"], fila["gestion_posterior_tipo"], fila["intentos_noc"]), ("ATENDIDA", "CEF", 2))
+
+    def test_solo_noc_queda_intentada(self):
+        fila = self._clasificar({"gestion_id": 8, "gestion_fecha": datetime(2026, 11, 19), "gestion_hora": "11:00:00",
+                                 "gestion_tipo": "NOC", "gestiones_posteriores": 2, "intentos_noc": 2})
+        self.assertEqual((fila["estado"], fila["intentos_noc"]), ("INTENTADA", 2))
+
+    def test_sms_desde_crm_sin_gestion_queda_respondida_sms(self):
+        fila = self._clasificar({}, {"respuesta_crm": datetime(2026, 11, 19, 10, 30), "respuesta_crm_usuario": "agente1"})
+        self.assertEqual(fila["estado"], "RESPONDIDA_SMS")
+        self.assertEqual(fila["respuesta_crm"], "2026-11-19T10:30:00")
+        self.assertIn("SISCOB", fila["motivo"])
+
+    def test_gestion_gana_al_sms_del_crm(self):
+        fila = self._clasificar({"gestion_id": 9, "gestion_fecha": datetime(2026, 11, 19), "gestion_hora": "11:00:00",
+                                 "gestion_tipo": "CNE"},
+                                {"respuesta_crm": datetime(2026, 11, 19, 10, 30), "respuesta_crm_usuario": "agente1"})
+        self.assertEqual((fila["estado"], fila["respuesta_crm"]), ("ATENDIDA", "2026-11-19T10:30:00"))
+
+    def test_sin_nada_queda_pendiente(self):
+        self.assertEqual(self._clasificar({})["estado"], "PENDIENTE")
+
+
+class RegistroRespuestaCrmTests(unittest.TestCase):
+    def test_registra_envio_y_si_falla_no_interrumpe(self):
+        ejecutadas = []
+
+        class Conn:
+            def execute(self, sql, params=None): ejecutadas.append((str(sql), params))
+
+        class Motor:
+            def __init__(self, falla=False): self.falla = falla
+            @contextmanager
+            def begin(self):
+                if self.falla:
+                    raise RuntimeError("sin conexión")
+                yield Conn()
+
+        resultado = {"idcartera": 126, "idcliente": 11, "telefono": "999111222", "texto": "Hola",
+                     "mensaje_id": "700", "campana_id": "800", "fecha": "2026-11-19T10:20:00"}
+        with patch.object(mowa, "engine_siscob", Motor()):
+            self.assertTrue(mowa.registrar_respuesta_crm(resultado, "agente1", "COMPARVIGENTE", 100, 1, 501))
+        sql, params = ejecutadas[0]
+        self.assertIn("CRM_SMS_ENVIO", sql)
+        self.assertEqual((params["cliente"], params["telefono"], params["usuario"]), (11, "999111222", "agente1"))
+        self.assertEqual(params["fecha"], datetime(2026, 11, 19, 10, 20))
+        with patch.object(mowa, "engine_siscob", Motor(falla=True)):
+            self.assertFalse(mowa.registrar_respuesta_crm(resultado, "agente1", "COMPARVIGENTE", 100, 1, 501))

@@ -68,7 +68,9 @@ def fila_desde_tabla(r: dict) -> dict:
         "dni": dni, "cartera_mowa": int(r.get("CarteraMowa") or 0),
         "cliente": None, "idcliente": None, "idcartera": None,
         "gestion_posterior": None, "gestion_posterior_texto": None,
-        "gestion_posterior_id": None, "estado": "SIN_VINCULAR", "motivo": motivo,
+        "gestion_posterior_id": None, "gestion_posterior_tipo": None,
+        "gestion_posterior_indicador": None, "gestiones_posteriores": 0, "intentos_noc": 0,
+        "respuesta_crm": None, "respuesta_crm_usuario": None, "estado": "SIN_VINCULAR", "motivo": motivo,
     }
 
 
@@ -156,27 +158,66 @@ def consultar_recibidas(desde: date, hasta: date, carteras_permitidas: set[int] 
             "alcance_carteras": None if carteras_permitidas is None else sorted(carteras_permitidas)}
 
 
-def agrupar_sin_atender(filas: list[dict]) -> list[dict]:
-    """Clientes (cartera + ID) con al menos una respuesta PENDIENTE; solo sus pendientes."""
+# Estado del cliente = estado de su respuesta más reciente (04/12/2026, Hardy).
+#   POR ATENDER: PENDIENTE (sin gestión) · INTENTADA (solo NOC) · RESPONDIDA_SMS (SMS desde el CRM, sin gestión)
+#   ATENDIDOS:   ATENDIDA (CEF, CNE u otro contacto). Si el cliente vuelve a responder, su última respuesta
+#                queda sin gestión y vuelve a POR ATENDER.
+# SIN_VERIFICAR no decide el estado (no se puede afirmar ni negar la gestión).
+POR_ATENDER = ("PENDIENTE", "INTENTADA", "RESPONDIDA_SMS")
+ESTADOS_CLIENTE = POR_ATENDER + ("ATENDIDA",)
+
+
+def agrupar_clientes(filas: list[dict]) -> list[dict]:
+    """Un grupo por cliente (cartera + ID) con su estado y sus respuestas, de la más antigua a la más reciente."""
     grupos: dict[tuple, list[dict]] = {}
     for fila in filas:
-        if fila.get("estado") == "PENDIENTE" and fila.get("idcliente") and fila.get("idcartera"):
+        if fila.get("estado") in ESTADOS_CLIENTE and fila.get("idcliente") and fila.get("idcartera"):
             grupos.setdefault((fila["idcartera"], fila["idcliente"]), []).append(fila)
-    salida = [{"estado": "PENDIENTE", "filas": sorted(g, key=lambda r: r.get("recibido") or "")}
-              for g in grupos.values()]
+    salida = []
+    for g in grupos.values():
+        g.sort(key=lambda r: r.get("recibido") or "")
+        salida.append({"estado": g[-1]["estado"], "filas": g})
+    return salida
+
+
+def agrupar_sin_atender(filas: list[dict]) -> list[dict]:
+    """Clientes por atender; de cada uno, solo sus respuestas aún no atendidas."""
+    salida = []
+    for g in agrupar_clientes(filas):
+        if g["estado"] in POR_ATENDER:
+            salida.append({"estado": g["estado"],
+                           "filas": [f for f in g["filas"] if f["estado"] in POR_ATENDER]})
     # Primero los que llevan más tiempo esperando.
     salida.sort(key=lambda g: g["filas"][0].get("recibido") or "")
     return salida
 
 
-def sin_atender(carteras_permitidas: set[int] | None, cuenta: str | None = None,
-                idcartera: int | None = None) -> dict:
-    """Todos los clientes activos con respuestas sin gestión posterior (desde el corte)."""
+def _por_estado(grupos: list[dict]) -> dict[str, int]:
+    conteo = {estado: 0 for estado in POR_ATENDER}
+    for g in grupos:
+        estado = g.get("estado") or "PENDIENTE"
+        conteo[estado] = conteo.get(estado, 0) + 1
+    return conteo
+
+
+def _filas_clasificadas(carteras_permitidas: set[int] | None, cuenta: str | None = None,
+                        idcartera: int | None = None) -> tuple[list[dict], list[str]]:
     advertencias: list[str] = []
     filas = [fila_desde_tabla(r) for r in _leer(_cuentas(carteras_permitidas, cuenta), None, None)]
     filas, _, _ = mowa.clasificar_respuestas(filas, carteras_permitidas, advertencias)
     if idcartera is not None:
         filas = [fila for fila in filas if fila.get("idcartera") == idcartera]
+    return filas, advertencias
+
+
+def sin_atender(carteras_permitidas: set[int] | None, cuenta: str | None = None,
+                idcartera: int | None = None, incluir_atendidos: bool = False) -> dict:
+    """Clientes activos por atender (sin gestión, solo NOC o solo SMS del CRM), desde el corte.
+
+    Con ``incluir_atendidos`` agrega "atendidos": clientes cuya última respuesta tiene contacto posterior
+    (para el control de asignaciones y la bandeja del agente).
+    """
+    filas, advertencias = _filas_clasificadas(carteras_permitidas, cuenta, idcartera)
     grupos = agrupar_sin_atender(filas)
     por_cartera: dict[int, int] = {}
     for g in grupos:
@@ -185,26 +226,39 @@ def sin_atender(carteras_permitidas: set[int] | None, cuenta: str | None = None,
     hoy = ahora_lima().date()
     ayer = hoy - timedelta(days=1)
     recientes = sum(1 for g in grupos if (g["filas"][-1].get("recibido") or "")[:10] >= ayer.isoformat())
-    return {"clientes": len(grupos), "respuestas": sum(len(g["filas"]) for g in grupos),
-            "clientes_ayer_hoy": recientes,
-            "por_cartera": [{"idcartera": c, "clientes": n} for c, n in sorted(por_cartera.items())],
-            "desde": FECHA_CORTE_RESPUESTAS.isoformat(), "advertencias": advertencias,
-            "completo": not advertencias, "grupos": grupos,
-            "sincronizacion": ultima_sincronizacion()}
+    resultado = {"clientes": len(grupos), "respuestas": sum(len(g["filas"]) for g in grupos),
+                 "por_estado": _por_estado(grupos),
+                 "clientes_ayer_hoy": recientes,
+                 "por_cartera": [{"idcartera": c, "clientes": n} for c, n in sorted(por_cartera.items())],
+                 "desde": FECHA_CORTE_RESPUESTAS.isoformat(), "advertencias": advertencias,
+                 "completo": not advertencias, "grupos": grupos,
+                 "sincronizacion": ultima_sincronizacion()}
+    if incluir_atendidos:
+        resultado["atendidos"] = [g for g in agrupar_clientes(filas) if g["estado"] == "ATENDIDA"]
+    return resultado
 
 
 def bandeja_asignada(carteras: set[int], usuario: str) -> dict:
-    """La misma bandeja pendiente del gestor, limitada a sus asignaciones actuales."""
+    """Bandeja del agente: sus clientes asignados por atender y los ya atendidos mientras sigan asignados."""
     responsables = asignaciones.listar(asignaciones.TIPO_RESPUESTA_SMS, carteras, usuario)
     claves = {(r["idcartera"], r["idcliente"]) for r in responsables}
     if not claves:
-        return {"clientes": 0, "respuestas": 0, "grupos": [], "completo": True,
-                "advertencias": [], "sincronizacion": None}
-    resultado = dict(sin_atender(carteras))
-    resultado["grupos"] = [g for g in resultado["grupos"] if
-                            (g["filas"][0]["idcartera"], g["filas"][0]["idcliente"]) in claves]
+        return {"clientes": 0, "respuestas": 0, "grupos": [], "por_estado": _por_estado([]),
+                "atendidos": [], "clientes_atendidos": 0,
+                "completo": True, "advertencias": [], "sincronizacion": None}
+    resultado = dict(sin_atender(carteras, incluir_atendidos=True))
+
+    def propio(g):
+        return (g["filas"][0]["idcartera"], g["filas"][0]["idcliente"]) in claves
+
+    resultado["grupos"] = [g for g in resultado["grupos"] if propio(g)]
+    # Atendidos: el más reciente primero.
+    resultado["atendidos"] = sorted((g for g in resultado.get("atendidos", []) if propio(g)),
+                                    key=lambda g: g["filas"][-1].get("gestion_posterior") or "", reverse=True)
     resultado["clientes"] = len(resultado["grupos"])
     resultado["respuestas"] = sum(len(g["filas"]) for g in resultado["grupos"])
+    resultado["por_estado"] = _por_estado(resultado["grupos"])
+    resultado["clientes_atendidos"] = len(resultado["atendidos"])
     resultado.pop("por_cartera", None)
     resultado.pop("clientes_ayer_hoy", None)
     return resultado

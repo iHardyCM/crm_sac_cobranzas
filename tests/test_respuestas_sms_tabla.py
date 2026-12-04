@@ -36,7 +36,28 @@ class _Motor:
     def connect(self):
         clientes = self.clientes
         class C:
-            def execute(self, _sql, _params): return _Resultado(clientes)
+            def execute(self, _sql, _params):
+                if "FROM SISCOB.dbo.CLIENTE CL" in str(_sql):
+                    return _Resultado(clientes)
+                assert "G.telefono = V.Telefono" in str(_sql)
+                salida = []
+                for clave, recibido in _params.items():
+                    if not clave.startswith("recibido"):
+                        continue
+                    indice = int(clave[8:])
+                    cliente = next((c for c in clientes if c["idcliente"] == _params[f"cliente{indice}"]
+                                    and c["idcartera"] == _params[f"cartera{indice}"]), None)
+                    if cliente and cliente.get("gestion_fecha"):
+                        momento = mowa._fecha_gestion(cliente["gestion_fecha"], cliente.get("gestion_hora"))
+                        if momento and momento > recibido:
+                            salida.append({"Fila": indice, "gestion_id": cliente.get("gestion_id"),
+                                           "gestion_fecha": cliente["gestion_fecha"],
+                                           "gestion_hora": cliente.get("gestion_hora"),
+                                           "gestion_texto": cliente.get("gestion_texto"),
+                                           "gestion_tipo": cliente.get("gestion_tipo"),
+                                           "gestion_indicador": cliente.get("gestion_indicador"),
+                                           "gestion_hora_desconocida": None})
+                return _Resultado(salida)
         yield C()
 
 
@@ -239,3 +260,37 @@ class RutasTablaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EstadoClienteTests(unittest.TestCase):
+    """Estado del cliente = estado de su respuesta más reciente (04/12/2026)."""
+
+    @staticmethod
+    def _f(rid, cliente, estado, recibido):
+        return {"id": str(rid), "idcartera": 126, "idcliente": cliente, "estado": estado, "recibido": recibido}
+
+    def test_por_atender_y_atendidos(self):
+        filas = [self._f(1, 1, "ATENDIDA", "2026-11-18T10:00:00"), self._f(2, 1, "PENDIENTE", "2026-11-19T10:00:00"),
+                 self._f(3, 2, "INTENTADA", "2026-11-19T09:00:00"),
+                 self._f(4, 3, "RESPONDIDA_SMS", "2026-11-19T08:00:00"),
+                 self._f(5, 4, "ATENDIDA", "2026-11-19T07:00:00"),
+                 self._f(6, 5, "SIN_VERIFICAR", "2026-11-19T07:00:00")]
+        clientes = {g["filas"][0]["idcliente"]: g["estado"] for g in tabla.agrupar_clientes(filas)}
+        # El cliente 1 volvió a responder después de ser atendido: vuelve a por atender.
+        self.assertEqual(clientes, {1: "PENDIENTE", 2: "INTENTADA", 3: "RESPONDIDA_SMS", 4: "ATENDIDA"})
+        por_atender = tabla.agrupar_sin_atender(filas)
+        self.assertEqual([g["filas"][0]["idcliente"] for g in por_atender], [3, 2, 1])
+        self.assertEqual([f["id"] for f in por_atender[2]["filas"]], ["2"])   # solo lo no atendido
+        self.assertEqual(tabla._por_estado(por_atender), {"PENDIENTE": 1, "INTENTADA": 1, "RESPONDIDA_SMS": 1})
+
+    def test_bandeja_incluye_atendidos_asignados(self):
+        filas = [self._f(1, 1, "PENDIENTE", "2026-11-19T10:00:00"), self._f(2, 2, "ATENDIDA", "2026-11-19T09:00:00"),
+                 self._f(3, 3, "ATENDIDA", "2026-11-19T09:00:00")]
+        asignadas = [{"idcartera": 126, "idcliente": 1}, {"idcartera": 126, "idcliente": 2}]
+        with patch.object(tabla, "_filas_clasificadas", return_value=(filas, [])), \
+             patch.object(tabla.asignaciones, "listar", return_value=asignadas), \
+             patch.object(tabla, "ultima_sincronizacion", return_value=SYNC), \
+             patch.object(tabla, "ahora_lima", return_value=datetime(2026, 11, 20, 9, 0)):
+            resultado = tabla.bandeja_asignada({126}, "agente1")
+        self.assertEqual((resultado["clientes"], resultado["clientes_atendidos"]), (1, 1))
+        self.assertEqual(resultado["atendidos"][0]["filas"][0]["idcliente"], 2)   # el 3 no es suyo

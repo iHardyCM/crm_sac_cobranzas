@@ -19,7 +19,7 @@ from app.core.permisos_vistas import exigir_vista
 from app.services.respuestas_mowa_service import (
     CUENTAS, NOMBRES_CUENTAS, MowaError, SnapshotNoDisponible,
     cuenta_reportable, _cuentas_reportables,
-    consultar_respuestas, consultar_historial, enviar_respuesta,
+    consultar_respuestas, consultar_historial, enviar_respuesta, registrar_respuesta_crm,
 )
 from app.services.respuestas_mowa_export import generar_excel_respuestas
 from app.services import respuestas_sms_tabla as tabla
@@ -47,6 +47,7 @@ class ExportacionSms(BaseModel):
     hasta: date
     cuenta: str | None = None
     estado_filtro: str | None = None
+    tipo_gestion_filtro: str | None = Field(default=None, max_length=20)
     etiqueta_rango: str | None = Field(default=None, max_length=40)
     completo: bool
     advertencias: list[str] = Field(default_factory=list, max_length=1000)
@@ -285,7 +286,7 @@ async def detalle_sin_atender(cartera: int = Query(..., gt=0),
 
 @router.get("/bandeja")
 async def bandeja_sms(usuario: Dict = Depends(requiere_clave_definitiva)):
-    """El gestor recibe únicamente clientes pendientes asignados a su usuario."""
+    """Clientes asignados al agente: por atender y atendidos (mientras sigan asignados)."""
     exigir_vista(usuario, "respuestas_mowa")
     if not _es_agente(usuario):
         raise autorizacion.prohibido("La bandeja personal corresponde a los agentes.")
@@ -317,39 +318,48 @@ async def asignaciones_sms(usuario: Dict = Depends(requiere_clave_definitiva)):
 
 def _control_asignaciones(pendientes: dict, actuales: list[dict], agentes: list[dict],
                           idcartera: int | None, agente: str | None) -> dict:
-    """Resume clientes únicos pendientes; no interpreta la asignación como gestión."""
+    """Resume clientes únicos por atender (sin gestión, intentado NOC, respondido por SMS) y,
+    si vienen en ``pendientes["atendidos"]``, los atendidos que siguen asignados. No interpreta la
+    asignación como gestión."""
     grupos = [g for g in pendientes["grupos"] if idcartera is None or
               g["filas"][0]["idcartera"] == idcartera]
+    atendidos = [g for g in pendientes.get("atendidos", []) if idcartera is None or
+                 g["filas"][0]["idcartera"] == idcartera]
     responsables = {(a["idcartera"], a["idcliente"]): a for a in actuales}
+
+    def nueva_fila(usuario, nombre):
+        return {"usuario": usuario, "nombre": nombre or usuario, "clientes": 0, "respuestas": 0,
+                "antiguos": 0, "primera_recepcion": None, "sin_gestion": 0, "intentados": 0,
+                "respondidos_sms": 0, "atendidos": 0}
+
     por_agente: dict[str, dict] = {}
     for a in agentes:
-        usuario = a["usuario"]
         if idcartera is not None and a["idcartera"] != idcartera:
             continue
-        por_agente.setdefault(usuario, {"usuario": usuario, "nombre": a["nombre"] or usuario,
-                                        "clientes": 0, "respuestas": 0, "antiguos": 0,
-                                        "primera_recepcion": None})
+        por_agente.setdefault(a["usuario"], nueva_fila(a["usuario"], a["nombre"]))
     sin_asignar = asignados = antiguos = respuestas = 0
+    por_estado = {"PENDIENTE": 0, "INTENTADA": 0, "RESPONDIDA_SMS": 0}
+    columna = {"PENDIENTE": "sin_gestion", "INTENTADA": "intentados", "RESPONDIDA_SMS": "respondidos_sms"}
     limite = (ahora_lima().date() - timedelta(days=2)).isoformat()
     seleccionados = []
     for grupo in grupos:
         filas = grupo["filas"]
         primero = filas[0]
+        estado = grupo.get("estado") or "PENDIENTE"
         actual = responsables.get((primero["idcartera"], primero["idcliente"]))
         responsable = actual["agente_usuario"] if actual else None
         fecha = min((f.get("recibido") or "") for f in filas)
         viejo = bool(fecha and fecha[:10] <= limite)
         respuestas += len(filas)
         antiguos += int(viejo)
+        por_estado[estado] = por_estado.get(estado, 0) + 1
         if responsable:
             asignados += 1
-            fila = por_agente.setdefault(responsable, {"usuario": responsable,
-                "nombre": actual.get("agente_nombre") or responsable,
-                "clientes": 0, "respuestas": 0, "antiguos": 0,
-                "primera_recepcion": None})
+            fila = por_agente.setdefault(responsable, nueva_fila(responsable, actual.get("agente_nombre")))
             fila["clientes"] += 1
             fila["respuestas"] += len(filas)
             fila["antiguos"] += int(viejo)
+            fila[columna.get(estado, "sin_gestion")] += 1
             if fecha and (fila["primera_recepcion"] is None or fecha < fila["primera_recepcion"]):
                 fila["primera_recepcion"] = fecha
         else:
@@ -357,8 +367,19 @@ def _control_asignaciones(pendientes: dict, actuales: list[dict], agentes: list[
         if agente is not None and (agente == "TODOS" or
             (agente == "SIN_ASIGNAR" and not responsable) or responsable == agente):
             seleccionados.append(grupo)
-    resultado = {"clientes": len(grupos), "respuestas": respuestas,
+    atendidos_asignados = 0
+    for grupo in atendidos:
+        primero = grupo["filas"][0]
+        actual = responsables.get((primero["idcartera"], primero["idcliente"]))
+        if not actual:
+            continue
+        atendidos_asignados += 1
+        fila = por_agente.setdefault(actual["agente_usuario"],
+                                     nueva_fila(actual["agente_usuario"], actual.get("agente_nombre")))
+        fila["atendidos"] += 1
+    resultado = {"clientes": len(grupos), "respuestas": respuestas, "por_estado": por_estado,
                  "sin_asignar": sin_asignar, "asignados": asignados,
+                 "atendidos_asignados": atendidos_asignados,
                  "antiguos": antiguos, "agentes": sorted(por_agente.values(),
                     key=lambda a: (-a["clientes"], a["nombre"].casefold())),
                  "desde": pendientes["desde"], "completo": pendientes["completo"],
@@ -390,7 +411,7 @@ async def control_asignaciones_sms(
     if agente is not None and not agente.strip():
         raise HTTPException(status_code=400, detail="Selecciona un agente válido.")
     try:
-        pendientes = await run_in_threadpool(tabla.sin_atender, carteras)
+        pendientes = await run_in_threadpool(tabla.sin_atender, carteras, None, None, True)
         actuales = await run_in_threadpool(asignaciones.listar,
                                            asignaciones.TIPO_RESPUESTA_SMS, carteras)
         agentes = await run_in_threadpool(asignaciones.listar_agentes, carteras)
@@ -409,11 +430,11 @@ async def excel_control_asignaciones_sms(
     resultado = await control_asignaciones_sms(cartera, agente, usuario)
     hoy = ahora_lima().date().isoformat()
     datos = {"desde": resultado["desde"], "hasta": hoy, "cuenta": None,
-             "estado_filtro": "PENDIENTE", "completo": resultado["completo"],
+             "estado_filtro": "POR ATENDER", "completo": resultado["completo"],
              "advertencias": resultado["advertencias"],
              "conversaciones": resultado["grupos"],
              "etiqueta_rango": "Pendientes acumulados del control de asignaciones",
-             "origen": "Clientes activos con respuestas SMS sin gestión SISCOB posterior"}
+             "origen": "Clientes activos por atender: sin gestión SISCOB posterior, solo NOC o solo SMS desde el CRM"}
     archivo = await run_in_threadpool(generar_excel_respuestas, datos,
                                       autorizacion.carteras_permitidas(usuario))
     nombre = nombre_excel_sms("Asignaciones_SMS",
@@ -508,10 +529,10 @@ async def excel_sin_atender(cuenta: str | None = Query(default=None),
         raise HTTPException(status_code=503, detail="No se pudo generar el Excel de clientes sin atender.")
     hoy = ahora_lima().date().isoformat()
     datos = {"desde": resultado["desde"], "hasta": hoy, "cuenta": cuenta,
-             "estado_filtro": "PENDIENTE", "completo": resultado["completo"],
+             "estado_filtro": "POR ATENDER", "completo": resultado["completo"],
              "advertencias": resultado["advertencias"], "conversaciones": resultado["grupos"],
              "etiqueta_rango": "Respuestas recibidas",
-             "origen": "Clientes activos con respuestas SMS sin gestión SISCOB posterior (tabla CRM_SMS_RESPUESTA)"}
+             "origen": "Clientes activos por atender: sin gestión SISCOB posterior, solo NOC o solo SMS desde el CRM (tabla CRM_SMS_RESPUESTA)"}
     archivo = await run_in_threadpool(generar_excel_respuestas, datos, carteras)
     nombre = nombre_excel_sms(
         "SMS_sin_atender",
@@ -545,6 +566,10 @@ async def enviar_sms_mowa(payload: EnvioSms, usuario: Dict = Depends(requiere_cl
         logger.info("SMS Mowa aceptado usuario=%s cuenta=%s cartera=%s cliente=%s mensaje=%s",
                     usuario.get("dni"), payload.cuenta, resultado["idcartera"],
                     resultado["idcliente"], resultado["mensaje_id"])
+        # Queda registrado para que la respuesta pase a RESPONDIDA_SMS. No es una gestión SISCOB.
+        resultado["registrado"] = await run_in_threadpool(
+            registrar_respuesta_crm, resultado, str(usuario.get("dni") or ""), payload.cuenta,
+            payload.campana_id, payload.respuesta_id, payload.mensaje_id)
         return resultado
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

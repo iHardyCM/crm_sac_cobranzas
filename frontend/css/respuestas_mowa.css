@@ -8,7 +8,7 @@ body{margin:0;background:#eef3f8;color:#10243b;font-family:"Segoe UI",Arial,sans
 .mowa-filtros button{background:#1356a3;color:white;border:0;border-radius:9px;padding:11px 17px;font-weight:700;cursor:pointer;min-height:40px}.mowa-filtros button:disabled{opacity:.6;cursor:wait}
 .mowa-aviso{display:none;padding:12px 15px;margin-bottom:18px;border-radius:10px;background:#fff4dd;color:#79540d;white-space:pre-line}.mowa-aviso.visible{display:block}.mowa-aviso.error{background:#fff0ee;color:#9d302d}
 .mowa-copiar{margin-top:7px;border:1px solid #b8cde4;border-radius:7px;background:#f5f9fd;color:#14518f;padding:5px 8px;cursor:pointer;font-size:11px;font-weight:700}
-.mowa-resumen{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}.mowa-resumen article{padding:17px}.mowa-resumen span{display:block;color:#61758c;font-size:13px}.mowa-resumen strong{display:block;font-size:28px;margin-top:3px}
+.mowa-resumen{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:18px}.mowa-resumen article{padding:17px}.mowa-resumen span{display:block;color:#61758c;font-size:13px}.mowa-resumen strong{display:block;font-size:28px;margin-top:3px}
 .mowa-tabla-cabecera{align-items:center;margin-bottom:16px}.mowa-tabla-cabecera h3{margin:0 0 4px;font-size:18px}.mowa-table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:1000px}th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#5c7087;background:#f5f8fb;padding:12px;white-space:nowrap}td{border-top:1px solid #e7edf3;padding:13px 12px;vertical-align:top;font-size:13px}td small{display:block;color:#65788d;margin-top:4px}td .mowa-texto{max-width:380px;white-space:pre-wrap;overflow-wrap:anywhere}.mowa-badge{display:inline-block;border-radius:100px;padding:5px 9px;font-weight:700;font-size:11px;background:#edf1f5;color:#516579}.mowa-badge.PENDIENTE{background:#fff0d9;color:#88540b}.mowa-badge.ATENDIDA{background:#e2f6e9;color:#176438}.mowa-badge.SIN_VERIFICAR{background:#eaf0ff;color:#365a9c}.mowa-vacio{text-align:center;color:#61758c;padding:30px}.mowa-nota{line-height:1.45;margin-top:5px}
 @media(max-width:760px){.mowa-main{padding:16px}.mowa-resumen{grid-template-columns:repeat(2,1fr)}.mowa-heading h2{font-size:22px}.mowa-filtros label,.mowa-filtros button{flex:1 1 140px}}
 
@@ -208,12 +208,18 @@ body{margin:0;background:#eef3f8;color:#10243b;font-family:"Segoe UI",Arial,sans
 .mowa-control-lista-cabecera h4{margin:0 0 9px;font-size:14px}
 .mowa-control-lista-cabecera span{font-size:10px;color:#65788d}
 .mowa-control-agentes{display:grid;gap:7px;max-height:38vh;overflow:auto}
-.mowa-control-agente{display:grid;grid-template-columns:minmax(0,1fr) 85px 85px 100px auto;align-items:center;gap:8px;padding:10px 12px;border:1px solid #dce5ee;border-radius:10px;background:#fff;font-size:11px}
+.mowa-control-agente{display:grid;grid-template-columns:minmax(135px,1fr) repeat(4,75px) 105px;align-items:center;gap:8px;min-width:690px;padding:10px 12px;border:1px solid #dce5ee;border-radius:10px;background:#fff;font-size:11px}
 .mowa-control-agente strong{display:block;font-size:12px;overflow-wrap:anywhere}
 .mowa-control-agente small{display:block;margin-top:2px;color:#65788d;font-size:10px}
 .mowa-control-agente b{display:block;font-size:15px}
 .mowa-control-agente button:disabled{opacity:.5;cursor:default}
 .mowa-control-sync{margin-top:15px;padding:10px 12px;border:1px solid #dce5ee;border-radius:9px;background:#f7f9fc;color:#536c83;font-size:11px;line-height:1.45}
 .mowa-control-sync.alerta{background:#fff5ed;border-color:#edcba4;color:#805511}
-@media(max-width:700px){.mowa-control-metricas{grid-template-columns:repeat(2,minmax(0,1fr))}.mowa-control-agente{grid-template-columns:minmax(0,1fr) 65px 65px auto}.mowa-control-agente .mowa-control-antiguo{display:none}}
-@media(max-width:470px){.mowa-control-cuerpo{padding:12px}.mowa-control-agente{grid-template-columns:minmax(0,1fr) 60px auto}.mowa-control-agente .mowa-control-respuestas{display:none}}
+@media(max-width:700px){.mowa-control-metricas{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:470px){.mowa-control-cuerpo{padding:12px}}
+.mowa-control-estados{margin:0 0 15px;padding:9px 11px;background:#edf5ff;border-radius:8px;color:#244d78;font-size:11px;font-weight:700}
+.mowa-atendidos-seccion .mowa-tabla-cabecera h3 span{display:inline-block;padding:3px 8px;margin-left:4px;border-radius:100px;background:#e2f6e9;color:#176438;font-size:12px}
+.mowa-atendidos-lista{display:grid;gap:10px}.mowa-atendido{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1.2fr) auto;align-items:start;gap:14px;padding:14px;border:1px solid #dce5ee;border-radius:10px;background:#fbfdfc}
+.mowa-atendido strong,.mowa-atendido small{display:block}.mowa-atendido small{color:#61758c;margin-top:4px}.mowa-atendido .mowa-gestion-detalle{margin:0}.mowa-atendido button{border:1px solid #bdd3ec;border-radius:8px;background:#eef5ff;color:#174875;padding:8px 10px;font-size:11px;font-weight:700;cursor:pointer}
+.mowa-badge.INTENTADA{background:#fff0d9;color:#88540b}.mowa-badge.RESPONDIDA_SMS{background:#e6f0ff;color:#255a9a}
+@media(max-width:760px){.mowa-atendido{grid-template-columns:1fr}.mowa-atendido button{justify-self:start}}

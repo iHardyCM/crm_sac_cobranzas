@@ -15,13 +15,13 @@ ENCABEZADOS_CLIENTES = [
     "Estado conversación", "Cartera", "ID cliente", "DNI", "Cliente", "Celulares",
     "Cuentas", "Respuestas", "SMS pendientes", "Primera recepción", "Última recepción",
     "Fecha del SMS enviado", "SMS enviado (al que respondió)",
-    "Última respuesta", "Gestión posterior", "Texto de gestión",
+    "Última respuesta", "Gestión posterior", "Tipo primera gestión", "Indicador", "Texto de gestión",
 ]
 ENCABEZADOS_RESPUESTAS = [
     "Cartera", "ID cliente", "DNI", "Cliente", "Celular", "Cuenta", "Campaña",
     "ID campaña", "ID respuesta", "Recepción", "Respuesta", "Estado CRM",
     "Estado Mowa", "ID mensaje enviado", "Fecha envío", "Mensaje enviado",
-    "Gestión posterior", "ID gestión", "Texto de gestión", "Motivo",
+    "Gestión posterior", "ID gestión", "Tipo primera gestión", "Indicador", "Texto de gestión", "Motivo",
 ]
 
 
@@ -65,18 +65,24 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
             continue
         ultima = filas[-1]
         gestiones = [r for r in filas if r.get("gestion_posterior")]
+        tipo_filtro = datos.get("tipo_gestion_filtro")
+        if tipo_filtro:
+            gestiones = [r for r in gestiones if
+                         (not r.get("gestion_posterior_tipo") if tipo_filtro == "SIN_CLASIFICAR"
+                          else r.get("gestion_posterior_tipo") == tipo_filtro)]
         gestion = max(gestiones, key=lambda r: _texto(r.get("gestion_posterior"))) if gestiones else {}
         _fila(clientes, [
             grupo.get("estado"), ultima.get("idcartera"), ultima.get("idcliente"),
             ultima.get("dni"), ultima.get("cliente"),
             ", ".join(sorted({_texto(r.get("telefono")) for r in filas if r.get("telefono")})),
             ", ".join(sorted({_texto(r.get("cuenta")) for r in filas if r.get("cuenta")})),
-            len(filas), sum(r.get("estado") == "PENDIENTE" for r in filas),
+            len(filas), sum(r.get("estado") in ("PENDIENTE", "INTENTADA", "RESPONDIDA_SMS") for r in filas),
             filas[0].get("recibido"), ultima.get("recibido"),
             # El SMS nuestro al que responde la última respuesta, para entender su contexto.
             ultima.get("mensaje_enviado_fecha"), ultima.get("mensaje_enviado"),
             ultima.get("texto"),
-            gestion.get("gestion_posterior"), gestion.get("gestion_posterior_texto"),
+            gestion.get("gestion_posterior"), gestion.get("gestion_posterior_tipo"),
+            gestion.get("gestion_posterior_indicador"), gestion.get("gestion_posterior_texto"),
         ], numericas={8, 9})
         for r in filas:
             _fila(respuestas, [
@@ -86,6 +92,7 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
                 r.get("estado_mowa_etiqueta"), r.get("mensaje_id"),
                 r.get("mensaje_enviado_fecha"), r.get("mensaje_enviado"),
                 r.get("gestion_posterior"), r.get("gestion_posterior_id"),
+                r.get("gestion_posterior_tipo"), r.get("gestion_posterior_indicador"),
                 r.get("gestion_posterior_texto"), r.get("motivo"),
             ])
             total_respuestas += 1
@@ -98,6 +105,7 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
         ("Cuenta seleccionada", datos.get("cuenta") or "Todas las autorizadas"),
         ("Carteras autorizadas", alcance),
         ("Estado filtrado", datos.get("estado_filtro") or "Todos"),
+        ("Gestión filtrada", datos.get("tipo_gestion_filtro") or "Todas"),
         ("Consulta", "Completa" if datos["completo"] else "Parcial"),
         ("Conversaciones exportadas", len(datos["conversaciones"])),
         ("Respuestas exportadas", total_respuestas),

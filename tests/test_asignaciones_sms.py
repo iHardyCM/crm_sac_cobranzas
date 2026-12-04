@@ -232,3 +232,24 @@ class AsignacionesSmsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlPorEstadoTests(unittest.TestCase):
+    """Control de asignaciones con estados del cliente (04/12/2026)."""
+
+    def test_cuenta_por_estado_y_atendidos_asignados(self):
+        def g(cliente, estado):
+            return {"estado": estado, "filas": [{"idcartera": 124, "idcliente": cliente,
+                                                 "recibido": "2026-11-25T09:00:00", "estado": estado}]}
+        datos = {"desde": "2026-11-01", "completo": True, "advertencias": [], "sincronizacion": None,
+                 "grupos": [g(1, "PENDIENTE"), g(2, "INTENTADA"), g(3, "RESPONDIDA_SMS"), g(4, "INTENTADA")],
+                 "atendidos": [g(5, "ATENDIDA"), g(6, "ATENDIDA")]}
+        actuales = [{"idcartera": 124, "idcliente": c, "agente_usuario": "agente1", "agente_nombre": "Uno"}
+                    for c in (1, 2, 3, 5)]
+        agentes = [{"idcartera": 124, "usuario": "agente1", "nombre": "Uno"}]
+        with patch.object(rutas, "ahora_lima", return_value=datetime(2026, 11, 25, 12)):
+            r = rutas._control_asignaciones(datos, actuales, agentes, None, None)
+        self.assertEqual(r["por_estado"], {"PENDIENTE": 1, "INTENTADA": 2, "RESPONDIDA_SMS": 1})
+        self.assertEqual((r["clientes"], r["asignados"], r["sin_asignar"], r["atendidos_asignados"]), (4, 3, 1, 1))
+        a = r["agentes"][0]
+        self.assertEqual((a["sin_gestion"], a["intentados"], a["respondidos_sms"], a["atendidos"]), (1, 1, 1, 1))
