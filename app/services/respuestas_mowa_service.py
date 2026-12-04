@@ -121,11 +121,16 @@ def _leer_snapshot(token: str, criterio: tuple) -> dict:
         return snapshot
 
 
-def _get_json(method: str, url: str, key: str, **kwargs):
+# Vista en vivo: el usuario espera, se corta rápido. La carga de fondo pasa su propio tiempo
+# (respuestas_sms_sync.TIMEOUT_CARGA) porque la búsqueda de un día puede tardar más de 7 s.
+TIMEOUT_VISTA = (3, 7)
+
+
+def _get_json(method: str, url: str, key: str, timeout: tuple = TIMEOUT_VISTA, **kwargs):
     try:
         response = requests.request(
             method, url, headers={"Authorization": key, "Accept": "application/json"},
-            timeout=(3, 7), **kwargs,
+            timeout=timeout, **kwargs,
         )
         response.raise_for_status()
         return response.json()

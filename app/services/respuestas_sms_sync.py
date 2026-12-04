@@ -12,6 +12,15 @@ Qué hace cada corrida:
      9 cuentas (prueba del 20/11/2026), por eso no se usa.
   4. Deja una fila en CRM_SMS_SINCRONIZACION con lo que hizo y los avisos.
 
+Ajustes del 04/12/2026 (claude/diagnostico_respuestas_sms_20261204.md):
+  - La búsqueda de campañas de un día pasaba de 7 s y se perdía (ReadTimeout en casi todas las
+    corridas desde el 27/11). La carga usa ahora TIMEOUT_CARGA, menos búsquedas simultáneas
+    (HILOS_BUSQUEDA) y un reintento.
+  - La corrida automática descubre los últimos DIAS_DESCUBRIR_AUTOMATICO días: un día que falló
+    se recupera en la siguiente corrida.
+  - Resultado honesto: ERROR si no hay ninguna llave Mowa; INCOMPLETA si falló alguna búsqueda
+    de campañas. Ninguno de los dos cuenta como "datos actualizados" en la vista.
+
 No guarda el estado atendida/pendiente: eso se calcula al consultar contra SISCOB.
 No escribe en SISCOB. Un candado (sp_getapplock) impide dos corridas a la vez.
 """
@@ -19,12 +28,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time as reloj
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+import requests
 from sqlalchemy import text
 
 from app.services import respuestas_mowa_service as mowa
@@ -40,7 +51,11 @@ TRAMOS = (
     (30, timedelta(hours=3)),
     (DIAS_CAMPANAS, timedelta(hours=24)),
 )
-HORA_LIMITE_DESCUBRIR_AYER = 9      # Antes de esta hora también se descubren las de ayer.
+DIAS_DESCUBRIR_AUTOMATICO = 3       # Hoy y los 2 días anteriores en cada corrida automática.
+TIMEOUT_CARGA = (5, 60)             # (conexión, lectura) en segundos, solo para la carga de fondo.
+HILOS_BUSQUEDA = 3                  # Búsquedas de campañas simultáneas a Mowa (son pesadas).
+REINTENTOS_TIMEOUT = 1              # Reintentos ante tiempo agotado.
+ESPERA_REINTENTO_SEGUNDOS = 5
 MAX_CAMPANAS_POR_CORRIDA = 800      # Corrida programada; el resto queda para la siguiente.
 MAX_CAMPANAS_ORIGEN_POR_CORRIDA = 150
 MAX_INTENTOS_ORIGEN = 5
@@ -76,10 +91,7 @@ def dias_a_descubrir(tipo: str, ahora: datetime, desde: date | None = None) -> l
     if tipo == "BACKFILL" or (tipo == "MANUAL" and desde is not None):
         inicio = desde or (hoy - timedelta(days=DIAS_CAMPANAS))
         return [inicio + timedelta(days=i) for i in range((hoy - inicio).days + 1)]
-    dias = [hoy]
-    if ahora.hour < HORA_LIMITE_DESCUBRIR_AYER:
-        dias.insert(0, hoy - timedelta(days=1))
-    return dias
+    return [hoy - timedelta(days=i) for i in range(DIAS_DESCUBRIR_AUTOMATICO - 1, -1, -1)]
 
 
 def _texto(valor: Any, largo: int | None = None) -> str | None:
@@ -174,12 +186,32 @@ def origen_por_mensaje(campana: dict) -> dict[int, dict]:
 
 # --------------------------------------------------------------------------- Mowa
 
+def _pedir(method: str, url: str, key: str, **kwargs):
+    """Llamada a Mowa de la carga de fondo: tiempo largo y un reintento si se agota."""
+    for intento in range(REINTENTOS_TIMEOUT + 1):
+        try:
+            return mowa._get_json(method, url, key, timeout=TIMEOUT_CARGA, **kwargs)
+        except mowa.MowaError as exc:
+            if intento >= REINTENTOS_TIMEOUT or not isinstance(exc.__cause__, requests.Timeout):
+                raise
+            reloj.sleep(ESPERA_REINTENTO_SEGUNDOS)
+
+
+def _buscar_dia(cuenta: str, key: str, dia: date) -> list[dict]:
+    """Campañas de un día de una cuenta (búsqueda de la carga de fondo)."""
+    data = _pedir("POST", f"{mowa.MOWA_BASE}/campaigns/search", key,
+                  json={"fromDate": dia.isoformat(), "toDate": dia.isoformat()})
+    if not isinstance(data, list):
+        raise mowa.MowaError("La lista de campañas Mowa tiene un formato inesperado.")
+    return [c for c in data if isinstance(c, dict) and str(c.get("campaign_id", "")).isdigit()]
+
+
 def _buscar_campana_por_id(cuenta: str, key: str, cid: int, dias: Iterable[date]) -> dict | None:
     """Busca una campaña puntual. Si Mowa ignora el filtro campaignId, se filtra aquí."""
     for dia in dict.fromkeys(d for d in dias if d):
-        data = mowa._get_json("POST", f"{mowa.MOWA_BASE}/campaigns/search", key,
-                              json={"fromDate": dia.isoformat(), "toDate": dia.isoformat(),
-                                    "campaignId": cid})
+        data = _pedir("POST", f"{mowa.MOWA_BASE}/campaigns/search", key,
+                      json={"fromDate": dia.isoformat(), "toDate": dia.isoformat(),
+                            "campaignId": cid})
         if not isinstance(data, list):
             raise mowa.MowaError("La búsqueda de campañas tiene un formato inesperado.")
         encontrada = next((c for c in data if isinstance(c, dict) and _entero(c.get("campaign_id")) == cid), None)
@@ -368,9 +400,15 @@ class Resumen:
     origenes_completados: int = 0
     avisos: list[str] = field(default_factory=list)
     omitida: bool = False
+    busquedas_fallidas: int = 0     # búsquedas de campañas (cuenta + día) que no respondieron
+    sin_llaves: bool = False        # ninguna cuenta con llave Mowa: la corrida no pudo hacer nada
 
     @property
     def resultado(self) -> str:
+        if self.sin_llaves:
+            return "ERROR"
+        if self.busquedas_fallidas:
+            return "INCOMPLETA"
         return "CON_AVISOS" if self.avisos else "OK"
 
 
@@ -381,16 +419,17 @@ def _llaves() -> dict[str, str]:
 def _descubrir(repo: Repositorio, llaves: dict[str, str], dias: list[date],
                ahora: datetime, resumen: Resumen) -> None:
     trabajos = [(cuenta, key, dia) for cuenta, key in llaves.items() for dia in dias]
-    with ThreadPoolExecutor(max_workers=min(HILOS, len(trabajos) or 1)) as pool:
-        futuros = {pool.submit(mowa._campanas_con_rescate, c, k, d, d): (c, d) for c, k, d in trabajos}
+    with ThreadPoolExecutor(max_workers=min(HILOS_BUSQUEDA, len(trabajos) or 1)) as pool:
+        futuros = {pool.submit(_buscar_dia, c, k, d): (c, d) for c, k, d in trabajos}
         por_cuenta: dict[str, dict[int, dict]] = {}
         for futuro, (cuenta, dia) in futuros.items():
             try:
                 encontradas = futuro.result()
             except mowa.MowaError as exc:
                 resumen.avisos.append(f"{cuenta} búsqueda {dia}: {exc}")
+                resumen.busquedas_fallidas += 1
                 continue
-            for _, _, campana in encontradas:
+            for campana in encontradas:
                 fila = datos_campana(cuenta, campana, dia, ahora)
                 if fila:
                     por_cuenta.setdefault(cuenta, {})[fila["cid"]] = fila
@@ -406,7 +445,7 @@ def _revisar(repo: Repositorio, llaves: dict[str, str], ahora: datetime,
     pendientes = [c for c in repo.campanas_a_revisar(ahora, limite, forzar) if c["cuenta"] in llaves]
 
     def consultar(c):
-        return mowa._get_json("GET", f"{mowa.MOWA_BASE}/campaign/{c['cid']}/response", llaves[c["cuenta"]])
+        return _pedir("GET", f"{mowa.MOWA_BASE}/campaign/{c['cid']}/response", llaves[c["cuenta"]])
 
     with ThreadPoolExecutor(max_workers=HILOS) as pool:
         futuros = [(c, pool.submit(consultar, c)) for c in pendientes]
@@ -436,7 +475,7 @@ def _completar_origenes(repo: Repositorio, llaves: dict[str, str], limite: int |
         return _buscar_campana_por_id(c["cuenta"], llaves[c["cuenta"]], int(c["cid"]),
                                       (c["creacion"], c["envio"]))
 
-    with ThreadPoolExecutor(max_workers=HILOS) as pool:
+    with ThreadPoolExecutor(max_workers=HILOS_BUSQUEDA) as pool:
         futuros = [(c, pool.submit(buscar, c)) for c in pendientes]
         for campana, futuro in futuros:
             try:
@@ -468,6 +507,13 @@ def ejecutar(engine, tipo: str = "PROGRAMADA", desde: date | None = None,
         for nombre, _, key in mowa._cuentas_visibles(None):
             if not key:
                 resumen.avisos.append(f"{nombre}: llave Mowa no configurada.")
+        if not llaves:
+            # Pasó el 02 y 03/12: el .env del servidor no tenía llaves y la vista decía "actualizado".
+            resumen.sin_llaves = True
+            resumen.avisos.insert(0, "Ninguna cuenta tiene llave Mowa en el .env de este servidor: no se cargó nada.")
+            repo.cerrar_registro(id_sync, resumen, ahora_lima())
+            logger.error("Sincronización SMS %s sin llaves Mowa configuradas.", tipo)
+            return resumen
         es_backfill = tipo == "BACKFILL" or (tipo == "MANUAL" and desde is not None)
         _descubrir(repo, llaves, dias_a_descubrir(tipo, ahora, desde), ahora, resumen)
         repo.retirar_campanas_antiguas(ahora.date())

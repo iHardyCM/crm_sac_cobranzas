@@ -21,10 +21,10 @@ class TramosTests(unittest.TestCase):
             self.assertEqual(sync.intervalo_revision(hoy - timedelta(days=dias), hoy), esperado, dias)
 
     def test_dias_a_descubrir(self):
-        self.assertEqual(sync.dias_a_descubrir("PROGRAMADA", AHORA), [date(2026, 11, 20)])
-        temprano = AHORA.replace(hour=7, minute=10)
-        self.assertEqual(sync.dias_a_descubrir("PROGRAMADA", temprano),
-                         [date(2026, 11, 19), date(2026, 11, 20)])
+        # Hoy y los 2 días anteriores, a cualquier hora: un día que falló se recupera (04/12/2026).
+        tres = [date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 20)]
+        self.assertEqual(sync.dias_a_descubrir("PROGRAMADA", AHORA), tres)
+        self.assertEqual(sync.dias_a_descubrir("PROGRAMADA", AHORA.replace(hour=7, minute=10)), tres)
         backfill = sync.dias_a_descubrir("BACKFILL", AHORA)
         self.assertEqual((backfill[0], backfill[-1], len(backfill)),
                          (date(2026, 9, 21), date(2026, 11, 20), 61))
@@ -170,6 +170,47 @@ class OrquestacionTests(unittest.TestCase):
             resumen = sync.ejecutar(None, "PROGRAMADA", ahora=AHORA)
         self.assertEqual(resumen.resultado, "CON_AVISOS")
         self.assertEqual(repo.campanas[("INTERBANK_BC", 1)]["proxima"], AHORA + timedelta(minutes=10))
+
+    def test_busqueda_que_falla_deja_la_corrida_incompleta(self):
+        repo = RepoFalso()
+        def proveedor(metodo, url, key, **kw):
+            self.assertEqual(kw.get("timeout"), sync.TIMEOUT_CARGA)
+            if url.endswith("/campaigns/search"):
+                raise mowa.MowaError("Consulta Mowa fallida (ReadTimeout).")
+            return {"responses": []}
+        with patch.object(sync, "Repositorio", return_value=repo), \
+             patch.object(mowa, "_get_json", side_effect=proveedor), \
+             patch.object(sync, "_llaves", return_value={"INTERBANK_BC": "k"}), \
+             patch.object(mowa, "_cuentas_visibles", return_value=[("INTERBANK_BC", (117,), "k")]):
+            resumen = sync.ejecutar(None, "PROGRAMADA", ahora=AHORA)
+        self.assertEqual(resumen.busquedas_fallidas, 3)          # 1 cuenta x 3 días
+        self.assertEqual(resumen.resultado, "INCOMPLETA")
+
+    def test_sin_llaves_es_error_y_no_consulta_mowa(self):
+        repo = RepoFalso()
+        with patch.object(sync, "Repositorio", return_value=repo), \
+             patch.object(mowa, "_get_json", side_effect=AssertionError("no debe llamar a Mowa")), \
+             patch.object(sync, "_llaves", return_value={}), \
+             patch.object(mowa, "_cuentas_visibles", return_value=[("INTERBANK_BC", (117,), "")]):
+            resumen = sync.ejecutar(None, "MANUAL", desde=AHORA.date(), ahora=AHORA)
+        self.assertEqual(resumen.resultado, "ERROR")
+        self.assertTrue(resumen.sin_llaves)
+
+    def test_reintenta_una_vez_si_se_agota_el_tiempo(self):
+        import requests
+        llamadas = []
+        def proveedor(metodo, url, key, **kw):
+            llamadas.append(url)
+            if len(llamadas) == 1:
+                try:
+                    raise requests.ReadTimeout()
+                except requests.ReadTimeout as exc:
+                    raise mowa.MowaError("Consulta Mowa fallida (ReadTimeout).") from exc
+            return [{"campaign_id": 7}]
+        with patch.object(mowa, "_get_json", side_effect=proveedor), \
+             patch.object(sync, "ESPERA_REINTENTO_SEGUNDOS", 0):
+            self.assertEqual(sync._buscar_dia("INTERBANK_BC", "k", AHORA.date()), [{"campaign_id": 7}])
+        self.assertEqual(len(llamadas), 2)
 
     def test_otra_corrida_en_curso_se_omite(self):
         repo = RepoFalso()

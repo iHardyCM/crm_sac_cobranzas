@@ -34,6 +34,7 @@ from app.api.routes_ia_feedback import router as ia_feedback_router
 from app.api.routes_susurro_ia import router as susurro_ia_router
 from app.api.routes_telefonos import router as telefonos_router
 from app.api.routes_respuestas_mowa import router as respuestas_mowa_router
+from app.services import respuestas_sms_programador
 
 def configurar_logging():
     """Escribe el log de la aplicacion en logs/app.log.
@@ -118,6 +119,17 @@ app.include_router(segmentos_router, prefix="/segmentos-banco", tags=["Segmentos
 # Zonas restringidas (mapa): sesión en cada endpoint; ver = jefes y supervisores, registrar = jefes
 app.include_router(zonas_router, prefix="/zonas-restringidas", tags=["Zonas restringidas"])
 app.include_router(alertas_router, prefix="/alertas", tags=["Alertas"])
+
+@app.on_event("startup")
+def iniciar_carga_automatica_sms():
+    # Solo corre donde el .env tiene SMS_CARGA_AUTOMATICA=1 (servidor de producción).
+    respuestas_sms_programador.iniciar()
+
+
+@app.on_event("shutdown")
+def detener_carga_automatica_sms():
+    respuestas_sms_programador.detener()
+
 
 @app.get("/")
 def healthcheck():
