@@ -556,7 +556,27 @@ def _actualizar_una(idcartera: int, usuario_dni: str) -> Dict[str, Any]:
             conexion.close()
     if ultimo is None:
         raise RuntimeError("La actualización no devolvió resultado.")
+    if ultimo.get("Resultado") != "OCUPADA":
+        _vaciar_datos_mes_anterior(idcartera)
     return ultimo
+
+
+def _vaciar_datos_mes_anterior(idcartera: int) -> None:
+    """Si el corte de Analytics es de un mes anterior, deja vacíos los campos "del mes" (fase 22, 04/12/2026).
+
+    Al llegar la asignación nueva, Analytics no genera corte hasta tenerla cargada: sin esto, el generador mostraría
+    los CEF, gestiones, PDP y pagos de noviembre como si fueran de diciembre. Si el script de la fase 22 no está
+    instalado, solo queda el aviso en el log: la actualización ya terminó y no se revierte.
+    """
+    try:
+        with engine_siscob.begin() as conn:
+            fila = conn.execute(text("EXEC score.sp_VaciarDatosMesAnterior @IdCartera = :idcartera, @Simular = 0"),
+                                {"idcartera": int(idcartera)}).mappings().first()
+        if fila and (fila.get("ClientesVaciados") or fila.get("DatosDelMesQuitados")):
+            logger.info("Generador cartera=%s: corte de mes anterior, datos del mes vaciados clientes=%s datos=%s",
+                        idcartera, fila.get("ClientesVaciados"), fila.get("DatosDelMesQuitados"))
+    except Exception:
+        logger.exception("Generador cartera=%s: no se pudo aplicar sp_VaciarDatosMesAnterior", idcartera)
 
 
 # ---------------------------------------------------------------- generar base
