@@ -20,6 +20,7 @@ CATALOGO = (
     ("gestiones", "Compromisos del equipo"),
     ("telefonos", "Validación de teléfonos"),
     ("respuestas_mowa", "Respuestas SMS"),
+    ("search", "Search"),
     ("ia_feedback", "Análisis IA"),
 )
 CLAVES = frozenset(clave for clave, _ in CATALOGO)
@@ -46,6 +47,7 @@ def permisos_base(usuario: Dict) -> Dict[str, bool]:
         "gestiones": global_ or supervisor,
         "telefonos": not monitor,
         "respuestas_mowa": not monitor,
+        "search": False,  # Hardy concede esta vista por usuario desde Accesos.
         "ia_feedback": global_ or supervisor or monitor,
     }
 

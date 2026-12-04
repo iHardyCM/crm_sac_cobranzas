@@ -103,6 +103,44 @@ Nuevo `app/api/routes_search.py`. Todo exige sesión (`requiere_clave_definitiva
 - Mostrar los avisos de la lectura, por ejemplo "6 filas con el sexo corrido (vienen así de Search)".
 - Agregar la vista al menú (`app_layout.js`) con el permiso `search` y actualizar los `?v=`.
 
+### T6 · Importar datos complementarios con el formato del exe (agregada 04/12/2026, prioridad de Hardy)
+Para las carteras que no tienen su tabla DATOS_COMPLEMENTARIOS en su base (112, 117, 126, 128, 137, 148) y para
+completar 133. Los archivos son la salida del exe (`*primero_exc.xlsx`, 27 columnas). Lo cargado alimenta el
+generador: situación laboral, entidades reportantes y la zona restringida.
+
+**Ya existe (Claude, no cambies sus reglas):**
+- `app/services/datos_complementarios_import.py`:
+  - `importar(archivos, codmes, usuario, carteras=None)`: `archivos` = pares (nombre, bytes);
+    `codmes` None = se toma del nombre del primer archivo; `carteras` es solo un texto informativo ("126,128,133");
+  - devuelve `Codmes`, `Dni`, `Insertados`, `Reemplazados`, `Archivos` (filas por archivo), `Avisos` y
+    `CrucePorCartera` (por cartera: `ClientesCartera` y `EnLaCarga`);
+  - `preparar(archivos)` lee y valida sin tocar la base (para una vista previa); `codmes_de_nombre(nombre)`.
+  - lanza `ValueError` con un mensaje para el usuario si el archivo no es el formato o falta el período.
+- Tabla `score.DatoComplementarioImportado` (fase 23c): una fila por CODMES + DNI.
+- `tools/importar_datos_complementarios.py`: la misma carga por consola.
+
+**No se elige cartera.** Un mismo archivo puede traer DNI de varias carteras: 126, 128 y 133 a veces se buscan
+juntas y a veces no. El dato es por DNI. La pantalla puede ofrecer marcar carteras como referencia, sin obligar.
+
+**API** (en `routes_search.py`, mismo permiso `search`):
+- `POST /search/complementarios`: multipart con uno o varios archivos (.xlsx, .xls, .csv), `codmes` opcional y
+  `carteras` opcional. Llama a `importar` con el usuario de la sesión. `ValueError` → 400 con el mensaje.
+  Versión para probar: síncrona (un archivo de 20 mil filas tarda segundos). Si en el servidor pasa de 60 s,
+  anótalo y lo pasamos al worker.
+- `GET /search/complementarios`: lo cargado, agrupado por `CODMES`, `Carteras` y `Archivo`: DNI, usuario y última
+  fecha de carga (consulta directa a `score.DatoComplementarioImportado`).
+
+**Pantalla** (en la vista Search, un bloque aparte "Datos complementarios (formato del exe)"):
+- subir uno o varios archivos; período AAAAMM prellenado con `codmes_de_nombre` del primer archivo y editable;
+- carteras de referencia opcionales (casillas);
+- resultado: DNI cargados, reemplazados, filas por archivo, avisos y la tabla de cruce por cartera
+  ("126: 3.120 de 3.916");
+- texto fijo bajo el resultado: "El generador lo toma en el siguiente Actualizar de la cartera o en el job diario";
+- tabla con lo ya cargado (`GET /search/complementarios`).
+
+**Terminado cuando** hay pruebas de ruta (401 sin sesión, 403 sin permiso, 400 con un archivo que no es el
+formato) y la pantalla carga un archivo de prueba inventado.
+
 ### T5 · Nota de cierre
 Al final de este documento:
 - qué quedó;
@@ -116,7 +154,12 @@ Al final de este documento:
 - Llevar los campos nuevos al generador o a Zonas: es otra fase, con su diseño.
 
 ## 4. Notas de Codex
-(vacío)
+### T6 · pantalla de datos complementarios (04/12/2026)
+- Se añadió la pantalla inicial `search.html` y `POST/GET /search/complementarios`; usa el importador existente sin cambiar sus reglas. El permiso `search` queda denegado por defecto y se asigna individualmente desde Usuarios y accesos.
+- Antes de asignar el permiso en CobAuto, Hardy debe ejecutar `tools/sql/search_permiso_vista.sql` para ampliar la restricción de `CRM_USUARIO_VISTA`. No se ejecutó SQL real desde esta laptop.
+- El listado se agrupa por CODMES, carteras informativas y archivo. Las casillas salen de `score.BaseTrabajoEstado`; son opcionales y no filtran los DNI importados. El cruce usa la respuesta del importador.
+- La carga web es síncrona en esta versión. Falta medir un archivo real en el servidor; si supera 60 s, trasladar la importación al worker. T2, T3 y T4 generales de Search siguen pendientes.
+- Pruebas locales: 18 focalizadas de rutas/importador/permisos y la prueba JS de la pantalla pasaron. Suite completa: 621 aprobadas y 1 falla ajena a Search (`test_ia_reporteria_cache.py`, atributo `_REPORTERIA_CACHE` ausente en `ia_audio_service.py`).
 
 ## 5. Revisión de Claude
 ### T1 (04/12/2026): aprobada, con un ajuste de SQL
@@ -139,3 +182,17 @@ Al final de este documento:
 - Claude agregó a `app/main.py` dos eventos para la carga automática de Respuestas SMS (`iniciar_carga_automatica_sms` y `detener_carga_automatica_sms`, en `app/services/respuestas_sms_programador.py`).
 - Al agregar el worker de Search, **conserva esos dos eventos**. El de Search va aparte, con el mismo patrón: un hilo que arranca al iniciar la app.
 - No toques `respuestas_sms_*`: está en revisión de Claude.
+
+### T6 (04/12/2026): aprobada
+**Qué revisé:**
+- **`routes_search.py`:** exige sesión y permiso `search`; el `ValueError` del importador sale como 400 con su mensaje; usa el usuario de la sesión. Correcto.
+- **`search_permiso_vista.sql`:** la restricción reconstruida coincide con `CATALOGO` de `permisos_vistas.py` (7 vistas). Se puede repetir y no concede el permiso a nadie.
+- **Listado:** agrupar por CODMES, carteras y archivo está bien. Si un DNI se reimporta en otro archivo del mismo período, pasa al archivo nuevo y el conteo del anterior baja; es lo esperado.
+
+**Ajustes menores (cuando toques el archivo, sin urgencia):**
+- `.xls` necesita `xlrd`. Si no está instalado, `pd.read_excel` lanza `ImportError` y la ruta responde 500. Responder 400 con "Guarda el archivo como .xlsx" o quitar `.xls` de `EXTENSIONES`.
+- Un error de base en `POST /search/complementarios` hoy sale como 500 sin mensaje. Registrar con `logger.exception` y responder 503 "No se pudo guardar la carga", como en `routes_respuestas_mowa.py`.
+
+**Para Hardy:** `search` está denegado por defecto incluso para ADMINISTRADOR. Después de correr el SQL, asignártelo desde Usuarios y accesos.
+
+**Falla ajena:** `test_ia_reporteria_cache.py` (`_REPORTERIA_CACHE`) no es de Search; queda anotada para revisarla aparte.

@@ -26,6 +26,11 @@
             title: "Respuestas SMS",
             subtitle: "Respuestas recibidas y gestión posterior del cliente"
         },
+        "search.html": {
+            key: "search",
+            title: "Search",
+            subtitle: "Carga de datos complementarios por DNI"
+        },
         "metas.html": {
             key: "metas",
             title: "Seguimiento de Metas",
@@ -160,6 +165,7 @@
                 { key: "pdp_hoy", label: "Promesas Hoy", href: getPdpHoyHref(), icon: iconPdpHoy() },
                 { key: "telefonos", label: "Validación de Teléfonos", href: "telefonos.html", icon: iconPhone() },
                 { key: "respuestas_mowa", label: "Respuestas SMS", href: "respuestas_mowa.html", icon: iconMegaphone() },
+                { key: "search", label: "Search", href: "search.html", icon: iconDocumento() },
                 { key: "generador_bases", label: "Generador de bases", href: "score_telefonico.html", icon: iconMegaphone() },
                 { key: "zonas", label: "Zonas restringidas", href: "zonas.html", icon: iconMapa() },
                 { key: "documentos", label: "Documentos", href: "documentos.html", icon: iconDocumento() },
@@ -559,7 +565,7 @@
     // Color del icono por area (igual criterio que las areas del Home). Sin entrada = azul.
     const TONO_NAV = {
         ia_feedback: "calidad", susurro_ia: "calidad", consumo_ia_admin: "calidad",
-        documentos: "datos", generador_bases: "datos", zonas: "datos", segmentos: "datos", importacion: "datos", pagos: "datos", canales: "datos",
+        documentos: "datos", generador_bases: "datos", zonas: "datos", segmentos: "datos", search: "datos", importacion: "datos", pagos: "datos", canales: "datos",
         supervisores_admin: "admin", metas_agentes_admin: "admin", accesos_admin: "admin",
         pautas_evaluacion_admin: "admin", admin: "admin"
     };
@@ -672,6 +678,7 @@
             const permiso = puedeUsarVista(key);
             if (permiso !== null) return permiso;
         }
+        if (key === "search") return false;
         // El consumo de la API es informacion de costo del modulo: solo administracion.
         if (key === "consumo_ia_admin") return tipoUsuario() === "ADMINISTRADOR";
         // Accesos al CRM: solo administracion. La seguridad real esta en el backend (403).

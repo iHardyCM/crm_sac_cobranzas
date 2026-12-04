@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Search · Datos complementarios</title>
+    <style>html.crm-boot body{visibility:hidden}</style>
+    <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
+    <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
+    <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
+    <link rel="stylesheet" href="../css/search.css?v=b4aacd9f75">
+</head>
+<body>
+<main class="se-page">
+    <section class="se-card">
+        <h2>Datos complementarios (formato del exe)</h2>
+        <p>Sube uno o varios archivos de una misma búsqueda. Los datos se guardan por DNI y período.</p>
+        <div id="mensaje" class="se-mensaje" role="status" hidden></div>
+        <form id="formComplementarios">
+            <div class="se-form-grid">
+                <label>Archivos .xlsx, .xls o .csv
+                    <input id="archivos" name="archivos" type="file" accept=".xlsx,.xls,.csv" multiple required>
+                </label>
+                <label>Período de búsqueda (AAAAMM)
+                    <input id="codmes" name="codmes" type="text" inputmode="numeric" maxlength="6" pattern="20[0-9]{2}(0[1-9]|1[0-2])" placeholder="202612" required>
+                </label>
+            </div>
+            <fieldset>
+                <legend>Carteras de referencia (opcional)</legend>
+                <p>Sirven para identificar la carga; el dato se guarda por DNI y puede cruzar con otras carteras.</p>
+                <div id="carteras" class="se-carteras">Cargando carteras…</div>
+            </fieldset>
+            <button id="btnCargar" type="submit">Cargar datos complementarios</button>
+        </form>
+    </section>
+
+    <section id="resultado" class="se-card" aria-live="polite" hidden>
+        <h2>Resultado de la carga</h2>
+        <div id="resumen" class="se-resumen"></div>
+        <h3>Archivos</h3><ul id="archivosResultado"></ul>
+        <h3>Cruce por cartera</h3><div id="cruceResultado"></div>
+        <div id="avisosResultado"></div>
+        <p class="se-nota">El generador lo toma en el siguiente Actualizar de la cartera o en el job diario</p>
+    </section>
+
+    <section class="se-card">
+        <div class="se-encabezado"><h2>Datos ya cargados</h2><button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button></div>
+        <div class="se-tabla-scroll"><table>
+            <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th>DNI</th><th>Usuario</th><th>Última carga</th></tr></thead>
+            <tbody id="cargas"><tr><td colspan="6">Cargando…</td></tr></tbody>
+        </table></div>
+    </section>
+</main>
+<script src="../js/session.js?v=887ddef4f1"></script>
+<script src="../js/app_layout.js?v=a8c7dd03a3"></script>
+<script src="../js/search.js?v=2328e39d85"></script>
+</body>
+</html>

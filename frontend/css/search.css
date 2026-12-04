@@ -1,0 +1,13 @@
+.se-page{width:min(100%,var(--crm-content-max,1500px));margin:0 auto;padding:20px 24px 40px;display:grid;gap:16px;box-sizing:border-box;color:#172a43;font:14px Inter,system-ui,sans-serif}
+.se-card{background:#fff;border:1px solid #d9e3ec;border-radius:14px;padding:20px;box-shadow:0 8px 24px rgba(18,45,72,.05)}
+.se-card h2{font-size:19px;margin:0 0 10px}.se-card h3{font-size:15px;margin:18px 0 8px}.se-card p{color:#52647a;margin:6px 0 16px}
+.se-form-grid{display:flex;flex-wrap:wrap;gap:14px;margin:14px 0}.se-form-grid label{display:grid;gap:6px;font-weight:600;min-width:220px;flex:1}
+.se-form-grid input{border:1px solid #aebdce;border-radius:8px;padding:9px;font:inherit;max-width:100%;box-sizing:border-box}
+.se-form-grid input:focus-visible,button:focus-visible{outline:2px solid #176ac5;outline-offset:2px}
+.se-card fieldset{border:1px solid #d9e3ec;border-radius:10px;padding:12px 14px;margin:0 0 16px}.se-card legend{font-weight:700}.se-card fieldset p{margin:4px 0 10px}
+.se-carteras{display:flex;flex-wrap:wrap;gap:8px}.se-carteras label{border:1px solid #d9e3ec;border-radius:8px;padding:7px 10px;display:flex;align-items:center;gap:5px;cursor:pointer}
+.se-card button{border:1px solid #1266b5;border-radius:8px;background:#1266b5;color:#fff;padding:10px 14px;font:inherit;font-weight:650;cursor:pointer}.se-card button:disabled{opacity:.55;cursor:wait}.se-card button.se-secundario{background:#fff;color:#1266b5}
+.se-mensaje{padding:10px 12px;border-radius:8px;background:#e8f3ff;color:#12518f;margin:10px 0}.se-mensaje.error{background:#fff0ef;color:#9b2923}
+.se-resumen{font-weight:700;font-size:16px}.se-nota{background:#eef7ed;padding:10px;border-radius:8px;color:#286133!important;margin-top:16px!important}
+.se-tabla-scroll{overflow:auto}.se-page table{width:100%;border-collapse:collapse;text-align:left}.se-page th,.se-page td{border-bottom:1px solid #e5ecf2;padding:9px 10px;white-space:nowrap}.se-page th{color:#51647a;font-size:12px}.se-page td:nth-child(4){text-align:right}.se-page ul{padding-left:20px;margin:6px 0}.se-vacio{color:#697b8f}
+@media(max-width:600px){.se-page{padding:12px}.se-card{padding:15px}.se-form-grid label{min-width:100%}}

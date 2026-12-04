@@ -34,6 +34,7 @@ from app.api.routes_ia_feedback import router as ia_feedback_router
 from app.api.routes_susurro_ia import router as susurro_ia_router
 from app.api.routes_telefonos import router as telefonos_router
 from app.api.routes_respuestas_mowa import router as respuestas_mowa_router
+from app.api.routes_search import router as search_router
 from app.services import respuestas_sms_programador
 
 def configurar_logging():
@@ -112,6 +113,7 @@ app.include_router(metas_router, prefix="/metas", tags=["Metas"], dependencies=S
 app.include_router(score_telefonico_router, prefix="/score-telefonico", tags=["Score Telefonico"], dependencies=SESION_API)
 app.include_router(telefonos_router, prefix="/telefonos", tags=["Validación de Teléfonos"])
 app.include_router(respuestas_mowa_router, prefix="/respuestas-mowa", tags=["Respuestas SMS"])
+app.include_router(search_router, prefix="/search", tags=["Search"])
 # Generador de bases (score telefónico nuevo): cada endpoint exige sesión, perfil y cartera
 app.include_router(generador_bases_router, prefix="/generador-bases", tags=["Generador de bases"])
 # Segmentos del banco para el generador: sesión + visión global en cada endpoint
