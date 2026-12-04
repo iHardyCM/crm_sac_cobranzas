@@ -64,6 +64,18 @@ class ExportacionMowaTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 403)
         generar.assert_not_called()
 
+    def test_excel_conserva_tipo_e_indicador_de_primera_gestion(self):
+        fila = {**self.fila, "estado": "ATENDIDA", "gestion_posterior": "2026-11-18T18:00:00",
+                "gestion_posterior_id": 42, "gestion_posterior_tipo": "NOC",
+                "gestion_posterior_indicador": "No contesta", "gestion_posterior_texto": "Llamada sin respuesta"}
+        datos = {**self.datos, "conversaciones": [{"estado": "ATENDIDA", "filas": [fila]}]}
+        libro = load_workbook(BytesIO(generar_excel_respuestas(datos, {117})), read_only=True)
+        for nombre in ("Clientes", "Respuestas"):
+            valores = dict(zip((c.value for c in libro[nombre][1]),
+                              (c.value for c in libro[nombre][2])))
+            self.assertEqual(valores["Tipo primera gestión"], "NOC")
+            self.assertEqual(valores["Indicador"], "No contesta")
+
 
 if __name__ == "__main__":
     unittest.main()

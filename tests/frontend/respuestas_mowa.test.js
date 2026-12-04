@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 async function probarConsultaConCuenta() {
     const elementos = Object.fromEntries([
-        'mowaDesde', 'mowaHasta', 'mowaCuenta', 'mowaConsultar', 'mowaEstado',
+        'mowaDesde', 'mowaHasta', 'mowaCuenta', 'mowaConsultar', 'mowaEstado', 'mowaTipoGestion', 'mowaTipoGestionControl',
         'mowaBuscar', 'mowaTabla', 'mowaPendientes', 'mowaAtendidas',
         'mowaSinVincular', 'mowaSinVerificar', 'mowaConsultaHora',
         'mowaAlcance', 'mowaAviso', 'mowaCargando', 'mowaSegundos',
@@ -93,7 +93,7 @@ async function probarConsultaConCuenta() {
     assert.match(elementos.mowaAlcance.textContent, /MI_BANCO_CAS/);
     assert.match(elementos.mowaTabla.innerHTML, /Ver conversación \(1\)/);
     assert.match(elementos.mowaTabla.innerHTML, /ASESORAMIENTO/);
-    assert.match(elementos.mowaTabla.innerHTML, /Sin gestión posterior/);
+    assert.match(elementos.mowaTabla.innerHTML, /Sin gestión/);
     assert.equal(elementos.mowaCargando.hidden, true);
     assert.equal(elementos.mowaConsultar.disabled, false);
     contexto.agregarFilasMowa([
@@ -110,6 +110,17 @@ async function probarConsultaConCuenta() {
     assert.equal(grupos.length, 1);
     assert.equal(grupos[0].filas.length, 3);
     assert.equal(contexto.eventosChatMowa(grupos[0]).length, 4); // Un envío y tres respuestas.
+    grupos[0].filas[0].gestion_posterior = '2026-11-19T10:05:00';
+    grupos[0].filas[0].gestion_posterior_tipo = 'NOC';
+    grupos[0].filas[0].gestion_posterior_indicador = 'No contesta';
+    elementos.mowaEstado.value = '';
+    elementos.mowaTipoGestion.value = 'NOC';
+    assert.equal(contexto.filtrarOrdenarMowa().length, 1);
+    assert.match(contexto.renderGestionMowa(contexto.filtrarOrdenarMowa()[0].gestion), /NOC.*No contesta/);
+    elementos.mowaTipoGestion.value = 'CEF';
+    assert.equal(contexto.filtrarOrdenarMowa().length, 0);
+    elementos.mowaTipoGestion.value = '';
+    elementos.mowaEstado.value = 'PENDIENTE';
     contexto.actualizarResumenMowa(true, true);
     assert.equal(elementos.mowaPendientes.textContent, '1'); // Un cliente, no tres SMS.
     contexto.fetchConSesion = async ruta => {
@@ -232,7 +243,7 @@ async function probarConsultaConCuenta() {
     assert.match(rutaDetalle, /\/sin-atender\/detalle\?cartera=124$/);
     assert.match(elementos.mowaTabla.innerHTML, /Pendiente antiguo/);
     assert.match(elementos.mowaAlcance.textContent, /acumuladas desde/);
-    assert.equal(elementos.mowaEstado.value, 'PENDIENTE');
+    assert.equal(elementos.mowaEstado.value, 'POR_ATENDER');
     assert.equal(elementos.mowaCartera.value, '124');
     assert.equal(elementos.mowaExportar.textContent, 'Excel de cartera');
     contexto.fetchConSesion = async ruta => {
@@ -245,7 +256,7 @@ async function probarConsultaConCuenta() {
 
 async function probarCargaAutomatica(alcance, agente = false) {
     const ids = [
-        'mowaDesde', 'mowaHasta', 'mowaCuenta', 'mowaConsultar', 'mowaEstado',
+        'mowaDesde', 'mowaHasta', 'mowaCuenta', 'mowaConsultar', 'mowaEstado', 'mowaTipoGestion', 'mowaTipoGestionControl',
         'mowaBuscar', 'mowaTabla', 'mowaPendientes', 'mowaAtendidas',
         'mowaSinVincular', 'mowaSinVerificar', 'mowaConsultaHora',
         'mowaAlcance', 'mowaAviso', 'mowaCargando', 'mowaSegundos',
@@ -260,6 +271,8 @@ async function probarCargaAutomatica(alcance, agente = false) {
         'mowaDona', 'mowaCarterasLista', 'mowaCarterasSubtitulo', 'mowaCarterasNota', 'mowaCarterasCerrar',
         'mowaDetalle', 'mowaSyncAcciones', 'mowaSyncDias', 'mowaSyncBoton', 'mowaSyncEstado',
         'mowaBandejaBar', 'mowaBandejaActualizar', 'mowaBandejaResumen',
+        'mowaDetalleTitulo', 'mowaAtendidosSeccion', 'mowaBandejaAtendidosCuenta',
+        'mowaAtendidosLista', 'mowaAtendidosPaginacion', 'mowaAtendidosAnterior', 'mowaAtendidosMas',
         'mowaAsignacionControl', 'mowaAsignacionFiltro', 'mowaAsignarCerrar',
         'mowaAsignarModal', 'mowaAsignarForm', 'mowaAsignarAgente', 'mowaAsignarAviso',
         'mowaAsignarGuardar', 'mowaAsignarBuscar', 'mowaAsignarLista',
@@ -332,7 +345,7 @@ async function probarCargaAutomatica(alcance, agente = false) {
     await iniciar();
     assert.equal(elementos.mowaDesde.value, '2026-11-02'); // Ayer.
     assert.equal(elementos.mowaHasta.value, '2026-11-03');
-    assert.equal(elementos.mowaEstado.value, 'PENDIENTE');
+    assert.equal(elementos.mowaEstado.value, '');
     assert.equal(elementos.mowaOrden.value, 'antiguo');
     assert.equal(consultas.length, 1);
     if (agente) {

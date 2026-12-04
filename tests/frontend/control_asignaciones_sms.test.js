@@ -21,8 +21,10 @@ async function probarControl() {
     const llamadas = [];
     const datos = {clientes: 2, respuestas: 3, sin_asignar: 1, asignados: 1,
         antiguos: 1, desde: '2026-11-01', completo: true, advertencias: [],
+        por_estado: {PENDIENTE: 1, INTENTADA: 1, RESPONDIDA_SMS: 0}, atendidos_asignados: 1,
         agentes: [{usuario: '12345678', nombre: 'Agente de prueba', clientes: 1,
-            respuestas: 2, antiguos: 1, primera_recepcion: '2026-11-18T10:00:00'}],
+            respuestas: 2, antiguos: 1, sin_gestion: 0, intentados: 1,
+            respondidos_sms: 0, atendidos: 1, primera_recepcion: '2026-11-18T10:00:00'}],
         sincronizacion: {fin: '2026-11-20T09:26:00', resultado: 'CON_AVISOS',
             desactualizada: true, ultimo_intento: {fin: '2026-11-25T08:00:00', resultado: 'ERROR'}},
     };
@@ -49,6 +51,8 @@ async function probarControl() {
     assert.equal(elemento('mowaControlTotal').textContent, '2');
     assert.equal(elemento('mowaControlSinAsignar').textContent, '1');
     assert.match(elemento('mowaControlAgentes').innerHTML, /Agente de prueba/);
+    assert.match(elemento('mowaControlEstados').textContent, /1 sin gestión · 1 intentados NOC · 0 respondidos por SMS · 1 atendidos asignados/);
+    assert.match(elemento('mowaControlAgentes').innerHTML, /Intentados NOC.*Respondidos SMS.*Atendidos/s);
     assert.match(elemento('mowaControlSync').textContent, /sin actualización reciente.*Último intento fallido/);
     await contexto.abrirDetalleControlMowa('SIN_ASIGNAR', false);
     assert.match(llamadas[1], /agente=SIN_ASIGNAR&cartera=124$/);
