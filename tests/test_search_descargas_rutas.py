@@ -47,3 +47,27 @@ def test_dni_sin_dato_zip_y_carteras_invalidas():
         with pytest.raises(HTTPException) as e:
             _correr(rutas.dni_sin_dato("abc", USUARIO))
     assert e.value.status_code == 400
+
+
+def test_confirmar_aplica_al_generador_y_previa_vencida_es_404():
+    with patch.object(rutas, "exigir_vista"), \
+         patch.object(rutas.complementarios, "confirmar", return_value={"Dni": 2}) as confirmar, \
+         patch.object(rutas.complementarios, "aplicar_al_generador", return_value="INICIADA"):
+        r = _correr(rutas.confirmar_complementarios("t" * 24, "202612", "126,133", USUARIO))
+    assert r == {"Dni": 2, "AplicacionGenerador": "INICIADA"}
+    assert confirmar.call_args.args == ("t" * 24, "12345678", 202612, "126,133")
+    with patch.object(rutas, "exigir_vista"), \
+         patch.object(rutas.complementarios, "confirmar", side_effect=FileNotFoundError("x")):
+        with pytest.raises(HTTPException) as e:
+            _correr(rutas.confirmar_complementarios("t" * 24, None, None, USUARIO))
+    assert e.value.status_code == 404
+
+
+def test_etiqueta_corrige_carteras_de_referencia():
+    with patch.object(rutas, "exigir_vista"), \
+         patch.object(rutas.complementarios, "cambiar_carteras", return_value=19394) as cambiar:
+        r = _correr(rutas.cambiar_carteras_carga(
+            rutas.EtiquetaCarga(codmes=202612, archivo="Busqueda_60496705.xlsx",
+                                carteras_anterior="126,128,132", carteras=[126, 128, 133]), USUARIO))
+    assert r == {"Filas": 19394}
+    assert cambiar.call_args.args == (202612, "Busqueda_60496705.xlsx", "126,128,132", [126, 128, 133])

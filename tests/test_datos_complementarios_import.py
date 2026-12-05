@@ -184,3 +184,82 @@ def test_zip_dni_para_search_parte_en_20_mil():
     assert primero.startswith("00000000\r\n") and primero.count("\r\n") == 20000
     with pytest.raises(ValueError):
         imp.zip_dni_para_search([], [133])
+
+
+# ---------------------------------------------------------------- previa y confirmación
+class _ConnPrevia:
+    def __init__(self, log): self.log = log
+
+    def execute(self, sql, params=None):
+        self.log.append(str(sql))
+        texto_sql = str(sql)
+
+        class R:
+            rowcount = 1
+            def __init__(s, filas=(), escalar=None): s.filas, s.escalar = list(filas), escalar
+            def mappings(s): return s
+            def all(s): return s.filas
+            def scalar(s): return s.escalar
+            def fetchall(s): return s.filas
+        if "HAVING COUNT(i.DNI) > 0" in texto_sql:
+            return R([{"IdCartera": 126, "ClientesCartera": 3916, "EnLaCarga": 2, "NuevosConDato": 1}])
+        if "score.ZonaRestringida" in texto_sql:
+            return R([("DEPARTAMENTO", "PIURA")])
+        if texto_sql.strip().startswith("SELECT COUNT(*)"):
+            return R(escalar=1)
+        if "BaseTrabajoCliente" in texto_sql:
+            return R([{"IdCartera": 126, "ClientesCartera": 3916, "EnLaCarga": 2}])
+        return R()
+
+
+class _EnginePrevia:
+    def __init__(self): self.log = []
+
+    def connect(self):
+        log = self.log
+
+        class Ctx:
+            def __enter__(s): return _ConnPrevia(log)
+            def __exit__(s, *a): return False
+        return Ctx()
+
+    begin = connect
+
+
+def test_previa_no_guarda_y_confirmar_guarda_una_vez(tmp_path, monkeypatch):
+    monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
+    eng = _EnginePrevia()
+    p = imp.previa([("Busqueda_1.xlsx", _search())], "HCRUZ", None, engine=eng)
+    assert p["Codmes"] == imp.periodo_actual()
+    assert not any("INSERT INTO score.DatoComplementarioImportado" in s for s in eng.log)   # nada guardado
+    assert p["CrucePorCartera"][0]["NuevosConDato"] == 1
+    assert p["YaTenianDato"] == 1 and p["SeReemplazanEnElPeriodo"] == 1
+    assert p["Calidad"]["Dni"] >= 2 and p["Calidad"]["EnZonaRestringida"] >= 1     # el DNI de PIURA
+    assert p["Telefonos"]["TODO"]["telefonos"] > 0
+    r = imp.confirmar(p["Token"], "HCRUZ", 202612, "126,133", engine=eng)
+    assert r["Codmes"] == 202612 and r["Carteras"] == "126,133"
+    assert any("INSERT INTO score.DatoComplementarioImportado" in s for s in eng.log)
+    with pytest.raises(ValueError):
+        imp.confirmar(p["Token"], "HCRUZ", engine=eng)                               # solo una vez
+    with pytest.raises(FileNotFoundError):
+        imp.confirmar(p["Token"], "OTRO", engine=eng)
+
+
+def test_calidad_situacion_y_vacios():
+    tabla = pd.DataFrame([dict.fromkeys(COLUMNAS_COMPATIBLES) for _ in range(4)])
+    tabla["DOCUMENTO"] = ["1", "2", "3", "4"]
+    tabla["ruc_estado"] = ["A", "A", "C", None]
+    tabla["anio_mes_cobro"] = ["202607", "202501", "202607", None]
+    tabla["departamento"] = ["Piura", None, "LIMA", None]
+    c = imp.calidad(tabla, [("DEPARTAMENTO", "PIURA")])
+    assert c["ConDepartamento"] == 2 and c["EnZonaRestringida"] == 1
+    assert c["SituacionLaboral"] == {"DEPENDIENTE": 1, "DEPENDIENTE SIN APORTE RECIENTE": 1,
+                                     "CESADO": 1, "INDEPENDIENTE": 1}
+
+
+def test_grupo_cartera():
+    assert imp.grupo_cartera("COMPARTAMOS VIGENTE IND", "COMPARTAMOS") == "COMPARTAMOS VIGENTE"
+    assert imp.grupo_cartera("COMPARTAMOS GRUPAL VIGENTE", "COMPARTAMOS") == "COMPARTAMOS VIGENTE"
+    assert imp.grupo_cartera("COMPARTAMOS GRUPAL CASTIGO", "COMPARTAMOS") == "COMPARTAMOS CASTIGO"
+    assert imp.grupo_cartera("SIP (FINANCIERA OH)", None) == "SIP"
+    assert imp.grupo_cartera("INTERBANK", "INTERBANK") == "INTERBANK"

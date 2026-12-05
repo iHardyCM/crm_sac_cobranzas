@@ -240,31 +240,32 @@ def _limpiar_resultados(ahora: float | None = None) -> None:
 
 def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
                         archivos: Sequence[str]) -> Dict[str, Any]:
-    """Deja en disco (24 h) lo necesario para descargar teléfonos y resumen sin volver a subir los archivos."""
+    """Deja en disco (24 h) lo necesario para descargar teléfonos y resumen sin volver a subir los archivos.
+    ``lectura`` None (salida del exe): solo el resumen."""
     _limpiar_resultados()
     token = secrets.token_urlsafe(18)
     carpeta = CARPETA_RESULTADOS / token
     carpeta.mkdir(parents=True, exist_ok=True)
-    candidatos = search.candidatos_telefono(lectura)
-    candidatos.to_pickle(carpeta / "telefonos.pkl")
     tabla[COLUMNAS_COMPATIBLES].to_pickle(carpeta / "resumen.pkl")
-    referencia = str(codmes)
-    opciones = {}
-    for clave, opcion, meses in (("TODO", "TODO", 36), ("RECIENTES_36", "RECIENTES", 36),
-                                 ("RECIENTES_24", "RECIENTES", 24)):
-        r = search.exportar_telefonos(candidatos, opcion, meses, referencia).resumen
-        opciones[clave] = {"telefonos": r["exportados"], "dni": r["dni_con_telefono"]}
+    opciones = None
+    descartados = 0
+    if lectura is not None:
+        candidatos = search.candidatos_telefono(lectura)
+        candidatos.to_pickle(carpeta / "telefonos.pkl")
+        opciones = {}
+        for clave, opcion, meses in (("TODO", "TODO", 36), ("RECIENTES_36", "RECIENTES", 36),
+                                     ("RECIENTES_24", "RECIENTES", 24)):
+            r = search.exportar_telefonos(candidatos, opcion, meses, str(codmes)).resumen
+            opciones[clave] = {"telefonos": r["exportados"], "dni": r["dni_con_telefono"]}
+        descartados = int(candidatos["motivo"].notna().sum()) if len(candidatos) else 0
     meta = {"usuario": usuario, "codmes": codmes, "archivos": list(archivos),
             "creado": datetime.now(ZoneInfo("America/Lima")).isoformat(timespec="seconds")}
     (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    return {"Token": token, "Telefonos": opciones,
-            "TelefonosDescartados": int(candidatos["motivo"].notna().sum()) if len(candidatos) else 0,
+    return {"Token": token, "Telefonos": opciones, "TelefonosDescartados": descartados,
             "DniResumen": len(tabla), "VenceEnHoras": HORAS_RESULTADOS}
 
 
-def descarga(token: str, usuario: str, tipo: str, opcion: str = "TODO", meses: int = 36,
-             excluir_ficticios: bool = True, es_admin: bool = False) -> Tuple[str, bytes]:
-    """Excel de teléfonos (formato de carga + descartes) o resumen compatible de una carga reciente."""
+def _abrir(token: str, usuario: str, es_admin: bool = False) -> Tuple[Path, Dict[str, Any]]:
     if not _TOKEN.match(token or ""):
         raise FileNotFoundError("La carga no existe o ya venció.")
     carpeta = (CARPETA_RESULTADOS / token).resolve()
@@ -273,8 +274,17 @@ def descarga(token: str, usuario: str, tipo: str, opcion: str = "TODO", meses: i
     meta = json.loads((carpeta / "meta.json").read_text(encoding="utf-8"))
     if meta.get("usuario") != usuario and not es_admin:
         raise FileNotFoundError("La carga no existe o ya venció.")
+    return carpeta, meta
+
+
+def descarga(token: str, usuario: str, tipo: str, opcion: str = "TODO", meses: int = 36,
+             excluir_ficticios: bool = True, es_admin: bool = False) -> Tuple[str, bytes]:
+    """Excel de teléfonos (formato de carga + descartes) o resumen compatible de una carga reciente."""
+    carpeta, meta = _abrir(token, usuario, es_admin)
     codmes = int(meta["codmes"])
     if tipo == "telefonos":
+        if not (carpeta / "telefonos.pkl").exists():
+            raise ValueError("Esta carga es la salida del exe: no trae teléfonos.")
         candidatos = pd.read_pickle(carpeta / "telefonos.pkl")
         r = search.exportar_telefonos(candidatos, opcion, int(meses), str(codmes),
                                       excluir_ficticios=excluir_ficticios)
@@ -296,35 +306,21 @@ def _carteras_texto(carteras: Any) -> Optional[str]:
     return ",".join(str(n) for n in numeros)[:100] or None
 
 
-def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuario: str,
-             carteras: Any = None, *, engine=None) -> Dict[str, Any]:
-    """Importa los archivos de una carga (crudo de Search o salida del exe).
-
-    ``codmes`` None = se toma del nombre del primer archivo y, si no lo trae, el mes en curso.
-    ``carteras`` es solo informativo. Devuelve también ``CrucePorCartera`` y, si hubo archivos crudos de
-    Search, ``Resultados`` con el token para descargar teléfonos y resumen.
-    """
+def _validar_periodo(codmes: Optional[int], archivos: Sequence[Tuple[str, Any]] = ()) -> int:
     if codmes is None:
         codmes = (codmes_de_nombre(archivos[0][0]) if archivos else None) or periodo_actual()
     if not (200001 <= int(codmes) <= 209912) or not (1 <= int(codmes) % 100 <= 12):
         raise ValueError("El período de la búsqueda debe tener el formato AAAAMM.")
-    usuario = str(usuario or "").strip()[:50]
-    if not usuario:
-        raise ValueError("Indica el usuario de la carga.")
-    tabla, avisos, detalle, lectura = preparar(archivos)
-    if tabla.empty:
-        raise ValueError("Los archivos no tienen filas con DOCUMENTO.")
-    texto_carteras = _carteras_texto(carteras)
+    return int(codmes)
 
-    if engine is None:
-        from app.core.db_siscob import engine_siscob as engine
 
+def _insertar(tabla: pd.DataFrame, codmes: int, usuario: str, texto_carteras: Optional[str], engine):
+    """Guarda la tabla (formato del exe) y devuelve (insertados, reemplazados, cruce por cartera)."""
     columnas = COLUMNAS_COMPATIBLES + ["Archivo"]
     lista_tmp = ", ".join(f"[{c}] NVARCHAR({LARGO_MAXIMO}) COLLATE DATABASE_DEFAULT NULL" for c in columnas)
     marcadores = ", ".join(f":{c}" for c in columnas)
     nombres = ", ".join(f"[{c}]" for c in columnas)
     registros = tabla[columnas].astype(object).where(tabla[columnas].notna(), None).to_dict("records")
-
     with engine.begin() as conn:
         conn.execute(text(f"CREATE TABLE #imp ({lista_tmp});"))
         sql_tmp = text(f"INSERT INTO #imp ({nombres}) VALUES ({marcadores})")
@@ -348,19 +344,182 @@ def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuar
             HAVING SUM(CASE WHEN i.DOCUMENTO IS NOT NULL THEN 1 ELSE 0 END) > 0
             ORDER BY c.IdCartera;""")).mappings().all()
         conn.execute(text("DROP TABLE #imp;"))
-
     cruce = [{"IdCartera": int(f["IdCartera"]), "ClientesCartera": int(f["ClientesCartera"]),
               "EnLaCarga": int(f["EnLaCarga"])} for f in cruce]
-    en_alguna = sum(f["EnLaCarga"] for f in cruce)
-    if en_alguna == 0:
+    return insertados, max(reemplazados or 0, 0), cruce
+
+
+def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuario: str,
+             carteras: Any = None, *, engine=None) -> Dict[str, Any]:
+    """Importa en un solo paso (consola). La pantalla usa ``previa`` + ``confirmar``.
+
+    ``codmes`` None = se toma del nombre del primer archivo y, si no lo trae, el mes en curso.
+    ``carteras`` es solo informativo.
+    """
+    codmes = _validar_periodo(codmes, archivos)
+    usuario = str(usuario or "").strip()[:50]
+    if not usuario:
+        raise ValueError("Indica el usuario de la carga.")
+    tabla, avisos, detalle, lectura = preparar(archivos)
+    if tabla.empty:
+        raise ValueError("Los archivos no tienen filas con DOCUMENTO.")
+    texto_carteras = _carteras_texto(carteras)
+    if engine is None:
+        from app.core.db_siscob import engine_siscob as engine
+    insertados, reemplazados, cruce = _insertar(tabla, codmes, usuario, texto_carteras, engine)
+    if not any(f["EnLaCarga"] for f in cruce):
         avisos.append("Ningún DNI de la carga es cliente de una cartera del generador.")
     resultados = None
     if lectura is not None:
-        resultados = _guardar_resultados(lectura, tabla, usuario, int(codmes),
+        resultados = _guardar_resultados(lectura, tabla, usuario, codmes,
                                          [d["Archivo"] for d in detalle if d["Formato"] == "SEARCH"])
-    return {"Codmes": int(codmes), "Carteras": texto_carteras, "Dni": len(tabla),
-            "Insertados": insertados, "Reemplazados": max(reemplazados or 0, 0),
+    return {"Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
+            "Insertados": insertados, "Reemplazados": reemplazados,
             "CrucePorCartera": cruce, "Archivos": detalle, "Avisos": avisos, "Resultados": resultados}
+
+
+# ---------------------------------------------------------------- previa y confirmación (pantalla)
+def _sin_tildes(valor: Any) -> str:
+    import unicodedata
+    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+        return ""
+    t = unicodedata.normalize("NFD", str(valor).strip().upper())
+    return "".join(c for c in t if unicodedata.category(c) != "Mn")
+
+
+def calidad(tabla: pd.DataFrame, zonas: Sequence[Tuple[str, str]] = ()) -> Dict[str, Any]:
+    """Qué trae la carga, con las mismas reglas que usará el generador (situación laboral estimada)."""
+    total = len(tabla)
+    cod = tabla["ruc_estado"].map(lambda v: _sin_tildes(v))
+    cod = cod.map(lambda e: "A" if e in ("A", "DEPENDIENTE", "ACTIVO") else "C" if e in ("C", "D", "CESADO")
+                  else "P" if e in ("P", "PENSIONISTA") else "I" if e == "INDEPENDIENTE" else "")
+    cobro = pd.to_numeric(tabla["anio_mes_cobro"], errors="coerce")
+    ref = cobro.max()
+    meses = (ref // 100 * 12 + ref % 100) - (cobro // 100 * 12 + cobro % 100) if pd.notna(ref) else None
+
+    def situacion(i):
+        c = cod.iat[i]
+        if c == "I":
+            return "INDEPENDIENTE"
+        if c == "A":
+            return ("DEPENDIENTE" if meses is not None and pd.notna(meses.iat[i]) and meses.iat[i] <= 2
+                    else "DEPENDIENTE SIN APORTE RECIENTE")
+        if c == "C":
+            return "CESADO"
+        if c == "P":
+            return "PENSIONISTA"
+        return "INDEPENDIENTE" if pd.isna(cobro.iat[i]) else "SIN DATO"
+
+    situaciones = pd.Series([situacion(i) for i in range(total)], dtype=object).value_counts().to_dict()
+    dep = tabla["departamento"].map(_sin_tildes)
+    prov = tabla["provincia"].map(_sin_tildes)
+    dist = tabla["distrito"].map(_sin_tildes)
+    en_zona = pd.Series(False, index=tabla.index)
+    for nivel, valor in zonas:
+        serie = {"DEPARTAMENTO": dep, "PROVINCIA": prov, "DISTRITO": dist}.get(str(nivel).upper())
+        if serie is not None:
+            en_zona |= serie == _sin_tildes(valor)
+    return {"Dni": total,
+            "ConDepartamento": int((dep != "").sum()),
+            "ConEntidades": int(pd.to_numeric(tabla["cantidad_empresas"], errors="coerce").notna().sum()),
+            "PeriodoCobroMasReciente": int(ref) if pd.notna(ref) else None,
+            "SituacionLaboral": {k: int(v) for k, v in situaciones.items()},
+            "EnZonaRestringida": int(en_zona.sum())}
+
+
+def _cruce_previo(dnis: Sequence[str], codmes: int, engine) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Sin escribir nada: clientes de cada cartera que están en la carga, cuántos ya tenían datos y
+    cuántos se reemplazarían en el mismo período. Usa una tabla temporal de la sesión."""
+    with engine.connect() as conn:
+        conn.execute(text("CREATE TABLE #dni (DNI NVARCHAR(20) COLLATE DATABASE_DEFAULT PRIMARY KEY);"))
+        lista = [{"d": d} for d in dict.fromkeys(dnis)]
+        for i in range(0, len(lista), FILAS_POR_INSERT):
+            conn.execute(text("INSERT INTO #dni (DNI) VALUES (:d)"), lista[i:i + FILAS_POR_INSERT])
+        cruce = conn.execute(text("""
+            SELECT c.IdCartera, COUNT(*) AS ClientesCartera, COUNT(i.DNI) AS EnLaCarga,
+                   SUM(CASE WHEN i.DNI IS NOT NULL AND x.DNI IS NULL THEN 1 ELSE 0 END) AS NuevosConDato
+            FROM (SELECT DISTINCT IdCartera, LTRIM(RTRIM(CONVERT(VARCHAR(20), DNI))) COLLATE DATABASE_DEFAULT AS DNI
+                  FROM score.BaseTrabajoCliente) AS c
+            LEFT JOIN #dni AS i ON i.DNI = c.DNI
+            LEFT JOIN score.DatoComplementario AS x ON x.DNI = c.DNI
+            GROUP BY c.IdCartera
+            HAVING COUNT(i.DNI) > 0
+            ORDER BY c.IdCartera""")).mappings().all()
+        ya_con_dato = conn.execute(text(
+            "SELECT COUNT(*) FROM #dni AS i WHERE EXISTS (SELECT 1 FROM score.DatoComplementario AS x WHERE x.DNI = i.DNI)"
+        )).scalar() or 0
+        reemplaza = conn.execute(text(f"""
+            SELECT COUNT(*) FROM #dni AS i
+            WHERE EXISTS (SELECT 1 FROM {TABLA} AS d WHERE d.CODMES = :codmes AND d.DOCUMENTO = i.DNI)"""),
+            {"codmes": int(codmes)}).scalar() or 0
+        conn.execute(text("DROP TABLE #dni;"))
+    filas = [{"IdCartera": int(f["IdCartera"]), "ClientesCartera": int(f["ClientesCartera"]),
+              "EnLaCarga": int(f["EnLaCarga"]), "NuevosConDato": int(f["NuevosConDato"] or 0)} for f in cruce]
+    return filas, int(ya_con_dato), int(reemplaza)
+
+
+def _zonas_activas(engine) -> List[Tuple[str, str]]:
+    try:
+        with engine.connect() as conn:
+            return [(f[0], f[1]) for f in conn.execute(text("""
+                SELECT Nivel, Valor FROM score.ZonaRestringida
+                WHERE Activo = 1 AND Desde <= CAST(GETDATE() AS DATE)
+                  AND (Hasta IS NULL OR Hasta >= CAST(GETDATE() AS DATE))""")).fetchall()]
+    except Exception:
+        logger.warning("Previa de datos complementarios: no se pudieron leer las zonas restringidas.")
+        return []
+
+
+def previa(archivos: Sequence[Tuple[str, bytes]], usuario: str, codmes: Optional[int] = None,
+           *, engine=None) -> Dict[str, Any]:
+    """Lee y valida la carga SIN guardarla. Deja lo leído en disco (24 h) para confirmar sin volver a subir."""
+    usuario = str(usuario or "").strip()[:50]
+    if not usuario:
+        raise ValueError("Indica el usuario de la carga.")
+    codmes = _validar_periodo(codmes, archivos)
+    tabla, avisos, detalle, lectura = preparar(archivos)
+    if tabla.empty:
+        raise ValueError("Los archivos no tienen filas con DOCUMENTO.")
+    if engine is None:
+        from app.core.db_siscob import engine_siscob as engine
+    cruce, ya_con_dato, reemplaza = _cruce_previo(tabla["DOCUMENTO"].tolist(), codmes, engine)
+    if not any(f["EnLaCarga"] for f in cruce):
+        avisos.append("Ningún DNI de la carga es cliente de una cartera del generador.")
+    archivos_search = [d["Archivo"] for d in detalle if d["Formato"] == "SEARCH"]
+    if lectura is not None:
+        resultados = _guardar_resultados(lectura, tabla, usuario, codmes, archivos_search)
+    else:
+        resultados = _guardar_resultados(None, tabla, usuario, codmes, [])
+    carpeta = CARPETA_RESULTADOS / resultados["Token"]
+    tabla.to_pickle(carpeta / "tabla.pkl")
+    meta = json.loads((carpeta / "meta.json").read_text(encoding="utf-8"))
+    meta.update(detalle=detalle, avisos=avisos, confirmado=None, telefonos=resultados.get("Telefonos"))
+    (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return {"Token": resultados["Token"], "Codmes": codmes, "Archivos": detalle, "Avisos": avisos,
+            "Calidad": calidad(tabla, _zonas_activas(engine)), "CrucePorCartera": cruce,
+            "YaTenianDato": ya_con_dato, "SeReemplazanEnElPeriodo": reemplaza,
+            "Telefonos": resultados.get("Telefonos"), "TelefonosDescartados": resultados.get("TelefonosDescartados"),
+            "VenceEnHoras": HORAS_RESULTADOS}
+
+
+def confirmar(token: str, usuario: str, codmes: Optional[int] = None, carteras: Any = None,
+              *, es_admin: bool = False, engine=None) -> Dict[str, Any]:
+    """Guarda una carga ya revisada en la previa. Una previa se confirma una sola vez."""
+    carpeta, meta = _abrir(token, usuario, es_admin)
+    if meta.get("confirmado"):
+        raise ValueError("Esta carga ya se guardó. Para volver a cargarla, súbela de nuevo.")
+    codmes = _validar_periodo(codmes if codmes is not None else meta["codmes"])
+    tabla = pd.read_pickle(carpeta / "tabla.pkl")
+    texto_carteras = _carteras_texto(carteras)
+    if engine is None:
+        from app.core.db_siscob import engine_siscob as engine
+    insertados, reemplazados, cruce = _insertar(tabla, codmes, str(usuario)[:50], texto_carteras, engine)
+    meta.update(confirmado=datetime.now(ZoneInfo("America/Lima")).isoformat(timespec="seconds"), codmes=codmes)
+    (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return {"Token": token, "Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
+            "Insertados": insertados, "Reemplazados": reemplazados, "CrucePorCartera": cruce,
+            "Archivos": meta.get("detalle", []), "Avisos": meta.get("avisos", []),
+            "Telefonos": meta.get("telefonos")}
 
 
 # ---------------------------------------------------------------- qué falta buscar en Search
@@ -424,3 +583,33 @@ def zip_dni_para_search(dnis: Sequence[str], carteras: Sequence[int]) -> Tuple[s
         for n, parte in enumerate(partes, 1):
             z.writestr(f"DNI_SEARCH_{etiqueta}_parte{n}de{len(partes)}.txt", "\r\n".join(parte) + "\r\n")
     return f"DNI_SEARCH_{etiqueta}_{periodo_actual()}.zip", buf.getvalue()
+
+
+# ---------------------------------------------------------------- carteras y etiquetas de la pantalla
+def grupo_cartera(nombre: str, entidad: Optional[str]) -> str:
+    """Grupo con que se muestran las carteras en la pantalla: entidad + VIGENTE/CASTIGO si el nombre lo dice.
+    (126, 128 y 133 quedan juntas como COMPARTAMOS VIGENTE: se buscan juntas.)"""
+    nombre = str(nombre or "").upper()
+    base = str(entidad or "").strip().upper() or (nombre.split()[0] if nombre.split() else "OTRAS")
+    if "VIGENTE" in nombre:
+        return f"{base} VIGENTE"
+    if "CASTIGO" in nombre:
+        return f"{base} CASTIGO"
+    return base
+
+
+def cambiar_carteras(codmes: int, archivo: Optional[str], anterior: Optional[str], nuevas: Any,
+                     engine=None) -> int:
+    """Corrige las carteras de referencia de una carga ya guardada (solo la etiqueta; el dato es por DNI)."""
+    texto = _carteras_texto(nuevas)
+    if engine is None:
+        from app.core.db_siscob import engine_siscob as engine
+    with engine.begin() as conn:
+        filas = conn.execute(text(f"""
+            UPDATE {TABLA} SET Carteras = :nuevas
+            WHERE CODMES = :codmes AND ISNULL(Archivo, N'') = ISNULL(:archivo, N'')
+              AND ISNULL(Carteras, N'') = ISNULL(:anterior, N'')"""),
+            {"nuevas": texto, "codmes": int(codmes), "archivo": archivo, "anterior": anterior or None}).rowcount
+    if not filas:
+        raise ValueError("No se encontró esa carga; actualiza la lista y vuelve a intentar.")
+    return int(filas)

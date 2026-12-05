@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi import Query, Response
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
@@ -15,6 +16,7 @@ from app.core.db_siscob import engine_siscob
 from app.core import permisos_vistas
 from app.core.permisos_vistas import exigir_vista
 from app.services import datos_complementarios_import as complementarios
+from app.services import generador_bases_service as generador
 
 
 router = APIRouter()
@@ -88,10 +90,98 @@ async def listar_complementarios(usuario: Dict = Usuario):
             carteras = conn.execute(text("""
                 SELECT IdCartera FROM score.BaseTrabajoEstado ORDER BY IdCartera
             """)).scalars().all()
+        nombres = generador.NOMBRES_CARTERA
+        entidades = generador._entidades()
+        detalle = []
+        for c in carteras:
+            nombre = nombres.get(int(c), f"CARTERA {int(c)}")
+            detalle.append({"IdCartera": int(c), "Nombre": nombre, "Entidad": entidades.get(int(c)),
+                            "Grupo": complementarios.grupo_cartera(nombre, entidades.get(int(c)))})
         return {"cargas": [dict(f) for f in cargas],
-                "carteras": [int(c) for c in carteras]}
+                "carteras": [int(c) for c in carteras],
+                "carteras_detalle": detalle,
+                "periodo_actual": complementarios.periodo_actual()}
 
     return await run_in_threadpool(consultar)
+
+
+async def _leer_subidos(archivos: list[UploadFile]) -> list:
+    entradas = []
+    for archivo in archivos:
+        nombre = Path(archivo.filename or "").name
+        if not nombre.lower().endswith(EXTENSIONES):
+            raise HTTPException(status_code=400, detail="Sube archivos .xlsx, .xls o .csv.")
+        contenido = await archivo.read()
+        if not contenido:
+            raise HTTPException(status_code=400, detail=f"{nombre}: el archivo está vacío.")
+        entradas.append((nombre, contenido))
+    return entradas
+
+
+def _periodo(codmes: str | None):
+    if codmes and codmes.strip():
+        if not codmes.strip().isdigit():
+            raise HTTPException(status_code=400, detail="El período debe tener el formato AAAAMM.")
+        return int(codmes.strip())
+    return None
+
+
+@router.post("/complementarios/previa")
+async def previa_complementarios(
+    archivos: list[UploadFile] = File(...),
+    codmes: str | None = Form(None),
+    usuario: Dict = Usuario,
+):
+    """Paso 1: lee y valida sin guardar. Devuelve lo que traen los archivos y un token para confirmar."""
+    exigir_vista(usuario, "search")
+    entradas = await _leer_subidos(archivos)
+    try:
+        return await run_in_threadpool(complementarios.previa, entradas, usuario["dni"], _periodo(codmes))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (BadZipFile, UnicodeError) as exc:
+        raise HTTPException(status_code=400, detail="No se pudo leer el archivo; revisa su formato.") from exc
+
+
+@router.post("/complementarios/{token}/confirmar")
+async def confirmar_complementarios(
+    token: str,
+    codmes: str | None = Form(None),
+    carteras: str | None = Form(None),
+    usuario: Dict = Usuario,
+):
+    """Paso 2: guarda la carga revisada y la aplica al generador de fondo."""
+    exigir_vista(usuario, "search")
+    es_admin = permisos_vistas._tipo(usuario) in permisos_vistas.PERFILES_GLOBALES
+    try:
+        resultado = await run_in_threadpool(
+            complementarios.confirmar, token, str(usuario.get("dni") or ""), _periodo(codmes),
+            carteras or None, es_admin=es_admin)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="La previa venció; vuelve a subir los archivos.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    resultado["AplicacionGenerador"] = complementarios.aplicar_al_generador()
+    return resultado
+
+
+class EtiquetaCarga(BaseModel):
+    codmes: int
+    archivo: str | None = None
+    carteras_anterior: str | None = None
+    carteras: list[int] = []
+
+
+@router.post("/complementarios/etiqueta")
+async def cambiar_carteras_carga(datos: EtiquetaCarga, usuario: Dict = Usuario):
+    """Corrige las carteras de referencia de una carga (p. ej. se marcó 132 en vez de 133)."""
+    exigir_vista(usuario, "search")
+    try:
+        filas = await run_in_threadpool(complementarios.cambiar_carteras, datos.codmes, datos.archivo,
+                                        datos.carteras_anterior, datos.carteras)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"Filas": filas}
 
 
 @router.get("/complementarios/cobertura")
