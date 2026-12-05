@@ -8,51 +8,128 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/search.css?v=b4aacd9f75">
+    <link rel="stylesheet" href="../css/search.css?v=377d463d70">
 </head>
 <body>
 <main class="se-page">
+    <ol class="se-pasos" aria-label="Pasos">
+        <li><b>1</b> Descarga los DNI que faltan y búscalos en Search</li>
+        <li><b>2</b> Sube el resultado y revisa qué trae</li>
+        <li><b>3</b> Guarda: el generador lo toma solo</li>
+    </ol>
+
+    <div id="mensaje" class="se-mensaje" role="status" hidden></div>
+
+    <!-- 1. Cobertura -->
     <section class="se-card">
-        <h2>Datos complementarios (formato del exe)</h2>
-        <p>Sube uno o varios archivos de una misma búsqueda. Los datos se guardan por DNI y período.</p>
-        <div id="mensaje" class="se-mensaje" role="status" hidden></div>
-        <form id="formComplementarios">
-            <div class="se-form-grid">
-                <label>Archivos .xlsx, .xls o .csv
-                    <input id="archivos" name="archivos" type="file" accept=".xlsx,.xls,.csv" multiple required>
-                </label>
-                <label>Período de búsqueda (AAAAMM)
-                    <input id="codmes" name="codmes" type="text" inputmode="numeric" maxlength="6" pattern="20[0-9]{2}(0[1-9]|1[0-2])" placeholder="202612" required>
-                </label>
+        <div class="se-encabezado">
+            <div>
+                <h2>Cobertura por cartera</h2>
+                <p>Clientes de cada cartera con datos complementarios (ubicación, situación laboral, entidades).</p>
             </div>
-            <fieldset>
-                <legend>Carteras de referencia (opcional)</legend>
-                <p>Sirven para identificar la carga; el dato se guarda por DNI y puede cruzar con otras carteras.</p>
-                <div id="carteras" class="se-carteras">Cargando carteras…</div>
-            </fieldset>
-            <button id="btnCargar" type="submit">Cargar datos complementarios</button>
+            <div class="se-acciones">
+                <button id="btnCobertura" type="button" class="se-secundario">Actualizar</button>
+                <button id="btnDniFaltantes" type="button" disabled>Descargar DNI para Search</button>
+            </div>
+        </div>
+        <div class="se-tabla-scroll">
+            <table class="se-cobertura">
+                <thead><tr><th></th><th>Cartera</th><th class="num">Clientes</th><th>Con dato</th><th class="num">Sin dato</th><th>Última búsqueda</th></tr></thead>
+                <tbody id="cobertura"><tr><td colspan="6" class="se-vacio">Cargando…</td></tr></tbody>
+            </table>
+        </div>
+        <p class="se-ayuda">Marca las carteras y descarga un .zip con archivos .txt de hasta 20 mil DNI, listos para Search.</p>
+    </section>
+
+    <!-- 2. Subir -->
+    <section class="se-card">
+        <h2>Subir resultado de Search</h2>
+        <form id="formRevisar">
+            <label id="zona" class="se-zona" for="archivos">
+                <input id="archivos" name="archivos" type="file" accept=".xlsx,.xls,.csv" multiple>
+                <span class="se-zona-titulo">Arrastra aquí los archivos o haz clic para elegirlos</span>
+                <span class="se-zona-detalle">Archivos de Search (Busqueda_*.xlsx) o salida del exe · varios de una misma búsqueda</span>
+                <ul id="listaArchivos" class="se-lista-archivos"></ul>
+            </label>
+            <div class="se-fila">
+                <label class="se-campo">Período de la búsqueda
+                    <input id="codmes" name="codmes" type="text" inputmode="numeric" maxlength="6" pattern="20[0-9]{2}(0[1-9]|1[0-2])" placeholder="AAAAMM">
+                    <small id="codmesTexto" class="se-ayuda"></small>
+                </label>
+                <button id="btnRevisar" type="submit">Revisar archivos</button>
+            </div>
         </form>
+        <div id="procesando" class="se-procesando" hidden>
+            <span class="se-spinner" aria-hidden="true"></span>
+            <span id="procesandoTexto">Leyendo archivos…</span>
+        </div>
     </section>
 
+    <!-- 3. Revisión -->
+    <section id="revision" class="se-card se-revision" aria-live="polite" hidden>
+        <div class="se-encabezado">
+            <div>
+                <h2>Revisión antes de guardar</h2>
+                <p id="revisionArchivos"></p>
+            </div>
+            <span id="revisionPeriodo" class="se-chip"></span>
+        </div>
+        <div id="tiles" class="se-tiles"></div>
+        <div id="alertas"></div>
+        <div class="se-dos">
+            <div>
+                <h3>Situación laboral</h3>
+                <div id="situacion" class="se-barras"></div>
+            </div>
+            <div>
+                <h3>Cruce con las carteras</h3>
+                <div class="se-tabla-scroll"><table>
+                    <thead><tr><th>Cartera</th><th class="num">En la carga</th><th class="num">Clientes</th><th class="num">Nuevos con dato</th></tr></thead>
+                    <tbody id="cruce"></tbody>
+                </table></div>
+            </div>
+        </div>
+        <details id="avisos" class="se-avisos" hidden><summary></summary><ul></ul></details>
+
+        <div id="bloqueTelefonos" class="se-bloque" hidden>
+            <h3>Teléfonos para cargar en SISCOB</h3>
+            <p class="se-ayuda">Formato de carga (IDCLIENTE, TELEFONO, ORIGEN, TIPOCONTACTO, PRIORIDAD) y hoja de descartes. Disponible por 24 horas, aunque no guardes.</p>
+            <div id="opcionesTelefonos" class="se-opciones"></div>
+            <label class="se-check"><input id="quitarFicticios" type="checkbox" checked> Quitar números ficticios</label>
+        </div>
+
+        <div class="se-bloque">
+            <h3>Carteras de referencia</h3>
+            <p class="se-ayuda">Solo identifican la carga (el dato se guarda por DNI). Se marcaron las que cruzan con la carga; revísalas.</p>
+            <div id="carterasRevision" class="se-grupos"></div>
+        </div>
+
+        <div class="se-pie">
+            <button id="btnResumen" type="button" class="se-secundario">Descargar datos complementarios (formato exe)</button>
+            <span class="se-espacio"></span>
+            <button id="btnCancelar" type="button" class="se-secundario">Cancelar</button>
+            <button id="btnGuardar" type="button">Guardar y aplicar al generador</button>
+        </div>
+    </section>
+
+    <!-- 4. Resultado -->
     <section id="resultado" class="se-card" aria-live="polite" hidden>
-        <h2>Resultado de la carga</h2>
-        <div id="resumen" class="se-resumen"></div>
-        <h3>Archivos</h3><ul id="archivosResultado"></ul>
-        <h3>Cruce por cartera</h3><div id="cruceResultado"></div>
-        <div id="avisosResultado"></div>
-        <p class="se-nota">El generador lo toma en el siguiente Actualizar de la cartera o en el job diario</p>
+        <h2>Carga guardada</h2>
+        <p id="resultadoResumen" class="se-resumen"></p>
+        <p id="aplicacion" class="se-nota"></p>
     </section>
 
+    <!-- 5. Historial -->
     <section class="se-card">
         <div class="se-encabezado"><h2>Datos ya cargados</h2><button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button></div>
         <div class="se-tabla-scroll"><table>
-            <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th>DNI</th><th>Usuario</th><th>Última carga</th></tr></thead>
-            <tbody id="cargas"><tr><td colspan="6">Cargando…</td></tr></tbody>
+            <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th class="num">DNI</th><th>Usuario</th><th>Última carga</th><th></th></tr></thead>
+            <tbody id="cargas"><tr><td colspan="7" class="se-vacio">Cargando…</td></tr></tbody>
         </table></div>
     </section>
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=a8c7dd03a3"></script>
-<script src="../js/search.js?v=2328e39d85"></script>
+<script src="../js/search.js?v=b4dbfaaa20"></script>
 </body>
 </html>

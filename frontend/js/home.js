@@ -91,7 +91,8 @@ function pintarModulos(usuario) {
         "supervisor.html": "gestiones",
         "telefonos.html": "telefonos",
         "respuestas_mowa.html": "respuestas_mowa",
-        "ia_feedback.html": "ia_feedback"
+        "ia_feedback.html": "ia_feedback",
+        "search.html": "search"
     };
     const modulos = obtenerModulosPorPerfil(tipo).filter(modulo => {
         const clave = clavesPorRuta[modulo.ruta.split("?")[0]];
@@ -102,7 +103,8 @@ function pintarModulos(usuario) {
         ["compromisos", "compromisos.html", "PD", "Mis compromisos", "Compromisos propios y asignados."],
         ["gestiones", "supervisor.html", "SU", "Compromisos del equipo", "Seguimiento del equipo en tus carteras."],
         ["telefonos", "telefonos.html", "TF", "Validación de Teléfonos", "Consulta de teléfonos de tus carteras."],
-        ["ia_feedback", "ia_feedback.html", "IA", "Análisis IA", "Feedback operativo de llamadas."]
+        ["ia_feedback", "ia_feedback.html", "IA", "Análisis IA", "Feedback operativo de llamadas."],
+        ["search", "search.html", "SE", "Search", "Datos complementarios y teléfonos desde las búsquedas de Search."]
     ];
     for (const [clave, ruta, sigla, titulo, descripcion] of extras) {
         if (permisos[clave] === true && !modulos.some(modulo => modulo.ruta.split("?")[0] === ruta)) {
@@ -155,6 +157,7 @@ const GRUPO_POR_PAGINA = {
     "documentos.html": "datos",
     "segmentos.html": "datos",
     "zonas.html": "datos",
+    "search.html": "datos",
     "admin_supervisores.html": "admin",
     "admin_accesos.html": "admin"
 };
@@ -181,7 +184,8 @@ const ICONOS_HOME = {
     "admin_accesos.html": '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
     "score_telefonico.html": '<path d="M3 5h18l-7 8v6l-4 2v-8L3 5z"/>',
     "segmentos.html": '<path d="M4 6h16M4 12h10M4 18h6M17 14v7M14 18l3 3 3-3"/>',
-    "zonas.html": '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/>'
+    "zonas.html": '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/>',
+    "search.html": '<circle cx="10" cy="10" r="6"/><path d="M14.5 14.5 20 20M7.5 10h5M10 7.5v5"/>'
 };
 
 function paginaDeRuta(ruta) {
