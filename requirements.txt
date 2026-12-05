@@ -18,3 +18,4 @@ scipy
 PyJWT
 pwdlib[argon2]
 python-docx
+python-calamine
