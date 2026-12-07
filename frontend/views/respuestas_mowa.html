@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/respuestas_mowa.css?v=34931b262a">
+    <link rel="stylesheet" href="../css/respuestas_mowa.css?v=a60e4cdf74">
 </head>
 <body>
 <main class="mowa-main">
@@ -26,17 +26,17 @@
 
     <section class="mowa-top">
         <button type="button" id="mowaSinAtender" class="mowa-sin-atender" disabled aria-describedby="mowaSinAtenderDetalle">
-            <span>Clientes sin atender</span>
+            <span>Clientes sin gestión</span>
             <strong id="mowaSinAtenderTotal">—</strong>
-            <small id="mowaSinAtenderDetalle">Sin gestión, solo NOC o solo SMS desde el CRM</small>
-            <em id="mowaSinAtenderAccion">Descargar Excel de pendientes</em>
+            <small id="mowaSinAtenderDetalle">Sin ninguna gestión en SISCOB después de su respuesta</small>
+            <em id="mowaSinAtenderAccion">Descargar Excel sin gestión</em>
         </button>
         <form id="mowaFiltros" class="mowa-panel mowa-filtros">
             <label>Recibidas desde <input id="mowaDesde" type="date" required></label>
             <label>Recibidas hasta <input id="mowaHasta" type="date" required></label>
             <label>Cuenta <select id="mowaCuenta"><option value="">Todas mis cuentas</option></select></label>
             <button type="submit" id="mowaConsultar">Consultar</button>
-            <button type="button" id="mowaVerCarteras" class="mowa-ver-carteras" disabled>Ver pendientes por cartera</button>
+            <button type="button" id="mowaVerCarteras" class="mowa-ver-carteras" disabled>Por atender por cartera</button>
             <button type="button" id="mowaControlAbrir" class="mowa-control-abrir" hidden>Control de asignaciones</button>
             <button type="button" id="mowaExportar" class="mowa-exportar" disabled>Exportar Excel</button>
             <div id="mowaSyncAcciones" class="mowa-sync-acciones" hidden>
@@ -56,10 +56,12 @@
         <button type="button" id="mowaCancelar" class="mowa-cancelar">Detener</button>
     </div>
 
-    <section class="mowa-resumen" aria-label="Resumen de respuestas">
-        <button type="button" id="mowaCardPendientes" class="mowa-card-pendientes" aria-label="Filtrar clientes por atender"><span id="mowaCardPendientesTitulo">Por atender (rango)</span><strong id="mowaPendientes">—</strong><small id="mowaCardAlcance">Según carteras autorizadas</small></button>
-        <article><span>Clientes atendidos</span><strong id="mowaAtendidas">—</strong></article>
-        <article><span>Clientes sin verificar</span><strong id="mowaSinVerificar">—</strong></article>
+    <section class="mowa-resumen mowa-resumen-estados" aria-label="Clientes por estado">
+        <button type="button" id="mowaCardPendientes" class="mowa-card-pendientes mowa-card-estado" data-estado="PENDIENTE" aria-label="Filtrar clientes sin gestión"><span id="mowaCardPendientesTitulo">Sin gestión (rango)</span><strong id="mowaPendientes">—</strong><small id="mowaCardAlcance">Según carteras autorizadas</small></button>
+        <button type="button" class="mowa-card-estado INTENTADA" data-estado="INTENTADA" aria-label="Filtrar clientes intentados sin contacto"><span>Intentada (solo NOC)</span><strong id="mowaIntentadas">—</strong><small>Se llamó, sin contacto</small></button>
+        <button type="button" class="mowa-card-estado RESPONDIDA_SMS" data-estado="RESPONDIDA_SMS" aria-label="Filtrar clientes respondidos por SMS"><span>Respondida por SMS</span><strong id="mowaRespondidasSms">—</strong><small>Sin gestión en SISCOB</small></button>
+        <button type="button" class="mowa-card-estado ATENDIDA" data-estado="ATENDIDA" aria-label="Filtrar clientes atendidos"><span>Atendida</span><strong id="mowaAtendidas">—</strong><small>Con contacto posterior</small></button>
+        <button type="button" class="mowa-card-estado SIN_VERIFICAR" data-estado="SIN_VERIFICAR" aria-label="Filtrar clientes sin verificar"><span>Sin verificar</span><strong id="mowaSinVerificar">—</strong><small>No se pudo revisar SISCOB</small></button>
     </section>
 
     <section class="mowa-panel" id="mowaDetalle">
@@ -68,7 +70,7 @@
             <div class="mowa-controles">
                 <label>Estado <select id="mowaEstado"><option value="">Todos</option><option value="POR_ATENDER">Por atender</option><option value="PENDIENTE">Sin gestión</option><option value="INTENTADA">Intentada (NOC)</option><option value="RESPONDIDA_SMS">Respondida por SMS</option><option value="ATENDIDA">Atendida</option><option value="SIN_VERIFICAR">Sin verificar</option></select></label>
                 <label id="mowaTipoGestionControl">Gestión posterior <select id="mowaTipoGestion"><option value="">Todas</option><option value="CEF">CEF</option><option value="CNE">CNE</option><option value="NOC">NOC · oportunidad</option><option value="SIN_CLASIFICAR">Sin clasificar</option></select></label>
-                <label id="mowaAsignacionControl" hidden>Asignación <select id="mowaAsignacionFiltro"><option value="">Todas</option><option value="SIN_ASIGNAR">Sin asignar</option><option value="ASIGNADAS">Asignadas</option></select></label>
+                <label id="mowaAsignacionControl" hidden>Agente asignado <select id="mowaAsignacionFiltro"><option value="">Todos</option><option value="SIN_ASIGNAR">Sin asignar</option><option value="ASIGNADAS">Asignados (cualquier agente)</option></select></label>
                 <label>Cartera <select id="mowaCartera"><option value="">Todas</option></select></label>
                 <label>Orden <select id="mowaOrden"><option value="reciente">Más recientes</option><option value="antiguo">Más antiguas</option><option value="pendiente">Pendientes primero</option><option value="cliente">Cliente A-Z</option></select></label>
                 <label>Por página <select id="mowaTamano"><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></label>
@@ -110,11 +112,11 @@
         <form id="mowaAsignarForm">
             <div class="mowa-carteras-cabecera"><div><h3 id="mowaAsignarTitulo">Asignar cliente</h3><p id="mowaAsignarCliente"></p></div><button type="button" id="mowaAsignarCerrar" aria-label="Cerrar asignación">×</button></div>
             <div class="mowa-asignar-cuerpo">
-                <label for="mowaAsignarBuscar">Buscar agente por nombre o DNI</label>
+                <label for="mowaAsignarBuscar">Buscar agente o supervisor por nombre o DNI</label>
                 <input id="mowaAsignarBuscar" type="search" placeholder="Escribe para filtrar…" autocomplete="off">
                 <input id="mowaAsignarAgente" type="hidden">
                 <div id="mowaAsignarLista" class="mowa-agentes-lista" role="listbox" aria-label="Agentes disponibles"></div>
-                <p id="mowaAsignarSeleccionado" class="mowa-agente-elegido">Selecciona un agente</p>
+                <p id="mowaAsignarSeleccionado" class="mowa-agente-elegido">Selecciona un agente o supervisor</p>
                 <p id="mowaAsignarAviso" role="status"></p>
                 <button type="submit" id="mowaAsignarGuardar">Guardar asignación</button>
             </div>
@@ -145,7 +147,7 @@
     </dialog>
     <dialog id="mowaCarterasModal" class="mowa-carteras-modal" aria-labelledby="mowaCarterasTitulo">
         <div class="mowa-carteras-cabecera">
-            <div><h3 id="mowaCarterasTitulo">Clientes sin atender por cartera</h3><p id="mowaCarterasSubtitulo">Pendientes acumulados</p></div>
+            <div><h3 id="mowaCarterasTitulo">Clientes por atender por cartera</h3><p id="mowaCarterasSubtitulo">Pendientes acumulados</p></div>
             <button type="button" id="mowaCarterasCerrar" aria-label="Cerrar desglose">×</button>
         </div>
         <div class="mowa-carteras-contenido">
@@ -154,10 +156,10 @@
         </div>
         <p id="mowaCarterasNota" class="mowa-carteras-nota">Selecciona una cartera para ver sus pendientes acumulados.</p>
     </dialog>
-    <p class="mowa-nota">Las respuestas se leen de la última carga de Mowa a CobAuto. Administradores y jefes pueden iniciarla con «Actualizar SMS»: busca campañas nuevas en los días elegidos y revisa todas las campañas conocidas de hasta 60 días; la hora de actualización figura arriba a la derecha. Cada cliente se muestra una vez con sus respuestas del rango, filtradas por fecha de recepción. «Clientes sin atender» cuenta, sin límite de fecha, a los clientes activos sin gestión posterior, con solo intentos NOC o con SMS respondido desde el CRM sin gestión registrada. Exportar Excel incluye todos los resultados filtrados de la tabla, no solo la página visible. Las respuestas de clientes inactivos en SISCOB no se muestran (se indica cuántas se ocultaron). El estado Mowa se muestra aparte. «Atendida» no confirma que se haya respondido el contenido del SMS.</p>
+    <p class="mowa-nota">Las respuestas se leen de la última carga de Mowa a CobAuto. Administradores y jefes pueden iniciarla con «Actualizar SMS»: busca campañas nuevas en los días elegidos y revisa todas las campañas conocidas de hasta 60 días; la hora de actualización figura arriba a la derecha. Cada cliente se muestra una vez con sus respuestas del rango, filtradas por fecha de recepción. «Clientes sin gestión» cuenta, sin límite de fecha, a los clientes activos sin ninguna gestión en SISCOB después de su respuesta; debajo se indican los que siguen por atender con solo intentos NOC o con SMS respondido desde el CRM sin gestión registrada. Exportar Excel incluye todos los resultados filtrados de la tabla, no solo la página visible. Las respuestas de clientes inactivos en SISCOB o con condición CA no se muestran (se indica cuántas se ocultaron). El estado Mowa se muestra aparte. «Atendida» no confirma que se haya respondido el contenido del SMS.</p>
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=a8c7dd03a3"></script>
-<script src="../js/respuestas_mowa.js?v=49fb8d3e4b"></script>
+<script src="../js/respuestas_mowa.js?v=bfd8958a44"></script>
 </body>
 </html>

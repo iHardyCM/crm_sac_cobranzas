@@ -91,6 +91,20 @@ class AsignacionesSmsTests(unittest.TestCase):
         self.assertEqual(archivo.body, b"PK")
         self.assertEqual(generar.call_args.args[1], {124})
         self.assertEqual(len(generar.call_args.args[0]["conversaciones"]), 2)
+        self.assertEqual(generar.call_args.args[0]["agente_filtro"], "Sin asignar")
+
+    def test_excel_control_de_un_agente_lleva_su_asignacion(self):
+        actuales = [{"idcartera": 124, "idcliente": 1,
+                    "agente_usuario": "agente1", "agente_nombre": "Agente Uno"}]
+        with patch.object(rutas, "run_in_threadpool", side_effect=directo), \
+             patch.object(rutas.tabla, "sin_atender", return_value=pendientes()), \
+             patch.object(rutas.asignaciones, "listar", return_value=actuales), \
+             patch.object(rutas.asignaciones, "listar_agentes", return_value=[]), \
+             patch.object(rutas, "generar_excel_respuestas", return_value=b"PK") as generar:
+            resolver_sin_event_loop(rutas.excel_control_asignaciones_sms(124, "agente1", SUPERVISOR))
+        datos, _, mapa = generar.call_args.args
+        self.assertEqual(datos["agente_filtro"], "agente1")
+        self.assertEqual(mapa[(124, 1)]["agente_nombre"], "Agente Uno")
 
     def test_agente_no_consulta_general_ni_asigna(self):
         with self.assertRaises(HTTPException) as error:
@@ -228,6 +242,64 @@ class AsignacionesSmsTests(unittest.TestCase):
         self.assertFalse(any("INSERT INTO CobAuto.dbo.CRM_ASIGNACION_CLIENTE" in sql
                              or "UPDATE CobAuto.dbo.CRM_ASIGNACION_CLIENTE" in sql
                              for sql in sentencias))
+
+
+class SupervisoresAsignablesTests(unittest.TestCase):
+    """Hardy, 07/12/2026: los supervisores también pueden recibir clientes."""
+
+    def test_listar_agentes_incluye_supervisores_con_perfil(self):
+        capturado = {}
+        class Conn:
+            def execute(self, sql, params=None):
+                capturado["sql"] = str(sql)
+                class R:
+                    def mappings(self): return self
+                    def all(self): return [{"usuario": "sup", "idcartera": 124, "nombre": "Sup", "perfil": "SUPERVISOR"}]
+                return R()
+        class Motor:
+            @contextmanager
+            def connect(self): yield Conn()
+        with patch.object(asignaciones, "engine_siscob", Motor()):
+            filas = asignaciones.listar_agentes({124})
+        self.assertEqual(filas[0]["perfil"], "SUPERVISOR")
+        self.assertIn("LIKE '%SUPERVISOR%'", capturado["sql"])
+        self.assertIn("AS perfil", capturado["sql"])
+        self.assertNotIn("U.TipoUsuario = 'GESTOR' AND", capturado["sql"])
+
+    def test_asignar_lote_acepta_supervisor_con_la_misma_regla(self):
+        sentencias = []
+        class Conn:
+            def execute(self, sql, params=None):
+                texto = str(sql)
+                sentencias.append(texto)
+                class R:
+                    def scalar(self): return None
+                return R()
+        class Motor:
+            @contextmanager
+            def begin(self): yield Conn()
+        with patch.object(asignaciones, "engine_siscob", Motor()):
+            with self.assertRaisesRegex(ValueError, "cartera 124"):
+                asignaciones.asignar_lote(asignaciones.TIPO_RESPUESTA_SMS, [(124, 1)], "sup", "jefe")
+        self.assertIn("LIKE '%SUPERVISOR%'", sentencias[0])
+        self.assertNotIn("TipoUsuario='GESTOR'", sentencias[0])
+
+    def test_control_muestra_supervisor_solo_si_tiene_clientes(self):
+        def g(cliente):
+            return {"estado": "PENDIENTE", "filas": [{"idcartera": 124, "idcliente": cliente,
+                                                     "recibido": "2026-11-25T09:00:00", "estado": "PENDIENTE"}]}
+        datos = {"desde": "2026-11-01", "completo": True, "advertencias": [],
+                 "sincronizacion": None, "grupos": [g(1), g(2)]}
+        agentes = [{"idcartera": 124, "usuario": "agente1", "nombre": "Uno", "perfil": "GESTOR"},
+                   {"idcartera": 124, "usuario": "sup", "nombre": "Sup", "perfil": "SUPERVISOR"},
+                   {"idcartera": 124, "usuario": "sup2", "nombre": "Sup Dos", "perfil": "SUPERVISOR"}]
+        actuales = [{"idcartera": 124, "idcliente": 1, "agente_usuario": "sup", "agente_nombre": "Sup"}]
+        with patch.object(rutas, "ahora_lima", return_value=datetime(2026, 11, 25, 12)):
+            r = rutas._control_asignaciones(datos, actuales, agentes, None, None)
+        por_usuario = {a["usuario"]: a for a in r["agentes"]}
+        self.assertEqual(set(por_usuario), {"agente1", "sup"})
+        self.assertEqual((por_usuario["sup"]["perfil"], por_usuario["sup"]["clientes"]), ("SUPERVISOR", 1))
+        self.assertEqual(por_usuario["agente1"]["perfil"], "GESTOR")
 
 
 if __name__ == "__main__":

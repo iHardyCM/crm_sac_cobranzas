@@ -48,6 +48,7 @@ class ExportacionSms(BaseModel):
     cuenta: str | None = None
     estado_filtro: str | None = None
     tipo_gestion_filtro: str | None = Field(default=None, max_length=20)
+    agente_filtro: str | None = Field(default=None, max_length=120)
     etiqueta_rango: str | None = Field(default=None, max_length=40)
     completo: bool
     advertencias: list[str] = Field(default_factory=list, max_length=1000)
@@ -95,6 +96,20 @@ def _autorizar_cliente_agente(usuario: Dict):
                                       idcartera, idcliente, str(usuario.get("dni") or "")):
             raise PermissionError("Este cliente ya no está asignado a tu bandeja.")
     return validar
+
+
+ESTADOS_SIN_ATENDER = {"PENDIENTE", "INTENTADA", "RESPONDIDA_SMS"}
+
+
+def _mapa_asignaciones(carteras: set[int] | None) -> tuple[dict, str | None]:
+    """{(idcartera, idcliente): asignación vigente} para poner el agente en los Excel. Si falla la lectura, el
+    Excel sale igual, con un aviso (la asignación no debe impedir descargar)."""
+    try:
+        filas = asignaciones.listar(asignaciones.TIPO_RESPUESTA_SMS, carteras)
+    except Exception:
+        logger.exception("No se pudo leer las asignaciones SMS para el Excel")
+        return {}, "No se pudo leer a quién está asignado cada cliente; la columna «Asignado a» quedó vacía."
+    return {(int(a["idcartera"]), int(a["idcliente"])): a for a in filas}, None
 
 
 def _exigir_actualizacion_sms(usuario: Dict) -> None:
@@ -327,14 +342,20 @@ def _control_asignaciones(pendientes: dict, actuales: list[dict], agentes: list[
                  g["filas"][0]["idcartera"] == idcartera]
     responsables = {(a["idcartera"], a["idcliente"]): a for a in actuales}
 
+    perfiles = {a["usuario"]: a.get("perfil") or "GESTOR" for a in agentes}
+
     def nueva_fila(usuario, nombre):
-        return {"usuario": usuario, "nombre": nombre or usuario, "clientes": 0, "respuestas": 0,
+        return {"usuario": usuario, "nombre": nombre or usuario,
+                "perfil": perfiles.get(usuario, "GESTOR"), "clientes": 0, "respuestas": 0,
                 "antiguos": 0, "primera_recepcion": None, "sin_gestion": 0, "intentados": 0,
                 "respondidos_sms": 0, "atendidos": 0}
 
     por_agente: dict[str, dict] = {}
     for a in agentes:
         if idcartera is not None and a["idcartera"] != idcartera:
+            continue
+        # Los supervisores solo aparecen en el control si tienen clientes asignados.
+        if (a.get("perfil") or "GESTOR") != "GESTOR":
             continue
         por_agente.setdefault(a["usuario"], nueva_fila(a["usuario"], a["nombre"]))
     sin_asignar = asignados = antiguos = respuestas = 0
@@ -429,14 +450,16 @@ async def excel_control_asignaciones_sms(
 ):
     resultado = await control_asignaciones_sms(cartera, agente, usuario)
     hoy = ahora_lima().date().isoformat()
+    mapa = {(int(a["idcartera"]), int(a["idcliente"])): a for a in resultado.get("asignaciones", [])}
     datos = {"desde": resultado["desde"], "hasta": hoy, "cuenta": None,
              "estado_filtro": "POR ATENDER", "completo": resultado["completo"],
+             "agente_filtro": {"TODOS": "Todos", "SIN_ASIGNAR": "Sin asignar"}.get(agente, agente),
              "advertencias": resultado["advertencias"],
              "conversaciones": resultado["grupos"],
              "etiqueta_rango": "Pendientes acumulados del control de asignaciones",
              "origen": "Clientes activos por atender: sin gestión SISCOB posterior, solo NOC o solo SMS desde el CRM"}
     archivo = await run_in_threadpool(generar_excel_respuestas, datos,
-                                      autorizacion.carteras_permitidas(usuario))
+                                      autorizacion.carteras_permitidas(usuario), mapa)
     nombre = nombre_excel_sms("Asignaciones_SMS",
         (f.get("idcartera") for g in resultado["grupos"] for f in g["filas"]),
         not resultado["completo"], hoy)
@@ -518,27 +541,38 @@ async def asignar_clientes_sms(payload: AsignacionLote,
 @router.get("/sin-atender/excel")
 async def excel_sin_atender(cuenta: str | None = Query(default=None),
                             cartera: int | None = Query(default=None, gt=0),
+                            estado: str | None = Query(default=None, max_length=20),
                             usuario: Dict = Depends(requiere_clave_definitiva)):
+    """``estado``: PENDIENTE (sin gestión), INTENTADA (solo NOC) o RESPONDIDA_SMS; sin él, los tres."""
     carteras = _carteras_y_cuenta(usuario, cuenta)
     if cartera is not None and carteras is not None and cartera not in carteras:
         raise autorizacion.prohibido()
+    estado = estado if isinstance(estado, str) and estado else None   # llamado directo (pruebas): sin Query
+    if estado is not None and estado not in ESTADOS_SIN_ATENDER:
+        raise HTTPException(status_code=400, detail="Estado no reconocido.")
     try:
         resultado = await run_in_threadpool(tabla.sin_atender, carteras, cuenta, cartera)
     except Exception:
         logger.exception("Error generando Excel de SMS sin atender usuario=%s", usuario.get("dni"))
         raise HTTPException(status_code=503, detail="No se pudo generar el Excel de clientes sin atender.")
     hoy = ahora_lima().date().isoformat()
+    grupos = [g for g in resultado["grupos"] if estado is None or (g.get("estado") or "PENDIENTE") == estado]
+    mapa, aviso = await run_in_threadpool(_mapa_asignaciones, carteras)
+    etiqueta = {"PENDIENTE": "SIN GESTIÓN", "INTENTADA": "INTENTADA (SOLO NOC)",
+                "RESPONDIDA_SMS": "RESPONDIDA POR SMS"}.get(estado, "POR ATENDER")
     datos = {"desde": resultado["desde"], "hasta": hoy, "cuenta": cuenta,
-             "estado_filtro": "POR ATENDER", "completo": resultado["completo"],
-             "advertencias": resultado["advertencias"], "conversaciones": resultado["grupos"],
+             "estado_filtro": etiqueta, "completo": resultado["completo"],
+             "advertencias": resultado["advertencias"] + ([aviso] if aviso else []), "conversaciones": grupos,
              "etiqueta_rango": "Respuestas recibidas",
-             "origen": "Clientes activos por atender: sin gestión SISCOB posterior, solo NOC o solo SMS desde el CRM (tabla CRM_SMS_RESPUESTA)"}
-    archivo = await run_in_threadpool(generar_excel_respuestas, datos, carteras)
+             "origen": ("Clientes activos sin ninguna gestión SISCOB posterior a su respuesta (tabla CRM_SMS_RESPUESTA)"
+                        if estado == "PENDIENTE" else
+                        "Clientes activos por atender: sin gestión SISCOB posterior, solo NOC o solo SMS desde el CRM (tabla CRM_SMS_RESPUESTA)")}
+    archivo = await run_in_threadpool(generar_excel_respuestas, datos, carteras, mapa)
     nombre = nombre_excel_sms(
-        "SMS_sin_atender",
-        (f.get("idcartera") for g in resultado["grupos"] for f in g["filas"]),
+        "SMS_sin_gestion" if estado == "PENDIENTE" else "SMS_sin_atender",
+        (f.get("idcartera") for g in grupos for f in g["filas"]),
         not resultado["completo"])
-    logger.info("Excel SMS sin atender usuario=%s clientes=%s", usuario.get("dni"), resultado["clientes"])
+    logger.info("Excel SMS sin atender usuario=%s estado=%s clientes=%s", usuario.get("dni"), estado, len(grupos))
     return Response(content=archivo,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
@@ -654,7 +688,10 @@ async def exportar_sms_mowa(payload: ExportacionSms,
                                          idcartera not in CUENTAS[fila["cuenta"]]):
                 raise autorizacion.prohibido()
     datos = payload.model_dump(mode="json")
-    archivo = await run_in_threadpool(generar_excel_respuestas, datos, carteras)
+    mapa, aviso = await run_in_threadpool(_mapa_asignaciones, carteras)
+    if aviso:
+        datos["advertencias"] = [*datos.get("advertencias", []), aviso]
+    archivo = await run_in_threadpool(generar_excel_respuestas, datos, carteras, mapa)
     nombre = nombre_excel_sms(
         "Respuestas_SMS",
         (f.get("idcartera") for g in payload.conversaciones for f in g.get("filas", [])),

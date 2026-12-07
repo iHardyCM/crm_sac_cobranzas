@@ -50,14 +50,39 @@ def _formato(hoja, anchos):
         celda.font = Font(color="FFFFFF", bold=True)
 
 
-def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) -> bytes:
+ENCABEZADOS_ASIGNACION = ["Asignado a", "Usuario asignado", "Fecha de asignación"]
+
+
+def _clave_cliente(fila: dict):
+    try:
+        return int(fila.get("idcartera")), int(fila.get("idcliente"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _datos_asignacion(asignaciones: dict | None, fila: dict) -> list:
+    """Agente al que está asignado el cliente hoy (CRM_ASIGNACION_CLIENTE); vacío si no tiene."""
+    a = (asignaciones or {}).get(_clave_cliente(fila)) or {}
+    fecha = a.get("fecha_asignacion")
+    if hasattr(fecha, "strftime"):
+        fecha = fecha.strftime("%Y-%m-%d %H:%M")
+    return [a.get("agente_nombre") or a.get("agente_usuario") or ("Sin asignar" if asignaciones is not None else ""),
+            a.get("agente_usuario"), fecha]
+
+
+def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None,
+                             asignaciones: dict | None = None) -> bytes:
+    """``asignaciones``: {(idcartera, idcliente): asignación vigente}. Si se pasa (aunque esté vacío), el Excel
+    agrega a quién está asignado cada cliente; si es None (vista del agente), no agrega esas columnas."""
+    con_asignacion = asignaciones is not None
     libro = Workbook()
     clientes = libro.active
     clientes.title = "Clientes"
     respuestas = libro.create_sheet("Respuestas")
     consulta = libro.create_sheet("Consulta")
-    _fila(clientes, ENCABEZADOS_CLIENTES)
-    _fila(respuestas, ENCABEZADOS_RESPUESTAS)
+    _fila(clientes, ENCABEZADOS_CLIENTES[:1] + (ENCABEZADOS_ASIGNACION if con_asignacion else [])
+          + ENCABEZADOS_CLIENTES[1:])
+    _fila(respuestas, ENCABEZADOS_RESPUESTAS + (ENCABEZADOS_ASIGNACION[:2] if con_asignacion else []))
     total_respuestas = 0
     for grupo in datos["conversaciones"]:
         filas = sorted(grupo["filas"], key=lambda r: _texto(r.get("recibido")))
@@ -71,8 +96,9 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
                          (not r.get("gestion_posterior_tipo") if tipo_filtro == "SIN_CLASIFICAR"
                           else r.get("gestion_posterior_tipo") == tipo_filtro)]
         gestion = max(gestiones, key=lambda r: _texto(r.get("gestion_posterior"))) if gestiones else {}
+        asignado = _datos_asignacion(asignaciones, ultima) if con_asignacion else []
         _fila(clientes, [
-            grupo.get("estado"), ultima.get("idcartera"), ultima.get("idcliente"),
+            grupo.get("estado"), *asignado, ultima.get("idcartera"), ultima.get("idcliente"),
             ultima.get("dni"), ultima.get("cliente"),
             ", ".join(sorted({_texto(r.get("telefono")) for r in filas if r.get("telefono")})),
             ", ".join(sorted({_texto(r.get("cuenta")) for r in filas if r.get("cuenta")})),
@@ -83,7 +109,7 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
             ultima.get("texto"),
             gestion.get("gestion_posterior"), gestion.get("gestion_posterior_tipo"),
             gestion.get("gestion_posterior_indicador"), gestion.get("gestion_posterior_texto"),
-        ], numericas={8, 9})
+        ], numericas={8 + len(asignado), 9 + len(asignado)})
         for r in filas:
             _fila(respuestas, [
                 r.get("idcartera"), r.get("idcliente"), r.get("dni"), r.get("cliente"),
@@ -94,6 +120,7 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
                 r.get("gestion_posterior"), r.get("gestion_posterior_id"),
                 r.get("gestion_posterior_tipo"), r.get("gestion_posterior_indicador"),
                 r.get("gestion_posterior_texto"), r.get("motivo"),
+                *(asignado[:2] if con_asignacion else []),
             ])
             total_respuestas += 1
     _fila(consulta, ["Campo", "Valor"])
@@ -106,6 +133,7 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
         ("Carteras autorizadas", alcance),
         ("Estado filtrado", datos.get("estado_filtro") or "Todos"),
         ("Gestión filtrada", datos.get("tipo_gestion_filtro") or "Todas"),
+        ("Agente filtrado", datos.get("agente_filtro") or "Todos"),
         ("Consulta", "Completa" if datos["completo"] else "Parcial"),
         ("Conversaciones exportadas", len(datos["conversaciones"])),
         ("Respuestas exportadas", total_respuestas),
@@ -115,8 +143,10 @@ def generar_excel_respuestas(datos: dict, carteras_permitidas: set[int] | None) 
     metadatos.extend(("Advertencia", aviso) for aviso in datos.get("advertencias", []))
     for campo, valor in metadatos:
         _fila(consulta, [campo, valor], numericas={2} if isinstance(valor, int) else frozenset())
-    _formato(clientes, [22, 12, 15, 16, 35, 22, 24, 13, 16, 22, 22, 20, 60, 48, 22, 48])
-    _formato(respuestas, [12, 15, 16, 35, 18, 22, 32, 16, 16, 22, 48, 18, 23, 20, 22, 48, 22, 16, 48, 36])
+    _formato(clientes, [22] + ([30, 16, 18] if con_asignacion else [])
+             + [12, 15, 16, 35, 22, 24, 13, 16, 22, 22, 20, 60, 48, 22, 48])
+    _formato(respuestas, [12, 15, 16, 35, 18, 22, 32, 16, 16, 22, 48, 18, 23, 20, 22, 48, 22, 16, 18, 30, 48, 36]
+             + ([30, 16] if con_asignacion else []))
     _formato(consulta, [26, 72])
     salida = BytesIO()
     libro.save(salida)

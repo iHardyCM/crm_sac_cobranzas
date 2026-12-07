@@ -223,3 +223,22 @@ body{margin:0;background:#eef3f8;color:#10243b;font-family:"Segoe UI",Arial,sans
 .mowa-atendido strong,.mowa-atendido small{display:block}.mowa-atendido small{color:#61758c;margin-top:4px}.mowa-atendido .mowa-gestion-detalle{margin:0}.mowa-atendido button{border:1px solid #bdd3ec;border-radius:8px;background:#eef5ff;color:#174875;padding:8px 10px;font-size:11px;font-weight:700;cursor:pointer}
 .mowa-badge.INTENTADA{background:#fff0d9;color:#88540b}.mowa-badge.RESPONDIDA_SMS{background:#e6f0ff;color:#255a9a}
 @media(max-width:760px){.mowa-atendido{grid-template-columns:1fr}.mowa-atendido button{justify-self:start}}
+
+/* Fila de estados (07/12/2026): una tarjeta por estado; cada una filtra la tabla. */
+.mowa-resumen.mowa-resumen-estados{grid-template-columns:repeat(5,minmax(0,1fr))}
+.mowa-resumen .mowa-card-estado{display:block;width:100%;text-align:left;padding:13px 15px;border:1px solid #d9e3ec;border-radius:12px;background:#fff;color:#10243b;box-shadow:0 6px 20px #1429420b;cursor:pointer;font-family:inherit}
+.mowa-card-estado span{display:block;font-size:11px;font-weight:700;color:#61758c}
+.mowa-card-estado strong{display:block;font-size:23px;margin-top:3px}
+.mowa-card-estado small{display:block;margin-top:3px;font-size:10px;color:#718297}
+.mowa-card-estado:hover{background:#f6f9fc}
+.mowa-card-estado.INTENTADA strong{color:#88540b}
+.mowa-card-estado.RESPONDIDA_SMS strong{color:#1d5e9e}
+.mowa-card-estado.ATENDIDA strong{color:#176438}
+.mowa-card-estado.SIN_VERIFICAR strong{color:#365a9c}
+.mowa-resumen .mowa-card-pendientes.mowa-card-estado{border-color:#f0b5b0;background:#fff8f7;color:#8d2927}
+.mowa-card-pendientes.mowa-card-estado span,.mowa-card-pendientes.mowa-card-estado small{color:#975754}
+.mowa-card-estado.mowa-activa{outline:2px solid #1356a3;outline-offset:1px}
+@media(max-width:1100px){.mowa-resumen.mowa-resumen-estados{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.mowa-resumen.mowa-resumen-estados{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Supervisores asignables (07/12/2026) */
+.mowa-tag-supervisor{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#eef2ff;color:#3f4fa8;font-size:9px;font-weight:600;letter-spacing:.02em;vertical-align:middle}

@@ -86,7 +86,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         document.getElementById("mowaVerCarteras").disabled = true;
         document.getElementById("mowaExportar").textContent = "Exportar Excel";
         document.getElementById("mowaExportar").removeAttribute("title");
-        document.getElementById("mowaCardPendientesTitulo").textContent = "Por atender (rango)";
+        document.getElementById("mowaCardPendientesTitulo").textContent = "Sin gestión (rango)";
         document.getElementById("mowaEstado").value = "";
         document.getElementById("mowaTipoGestion").value = "";
         actualizarResumenMowa(false, false);
@@ -136,8 +136,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         mowaDetener = true;
         mowaConsultaAbort?.abort();
     });
-    document.getElementById("mowaCardPendientes").addEventListener("click", () => {
-        document.getElementById("mowaEstado").value = "POR_ATENDER";
+    // Fila de estados (Hardy, 07/12/2026): cada tarjeta filtra la tabla por su estado.
+    // «Por atender» = Sin gestión + Intentada (solo NOC) + Respondida por SMS; sigue como opción del filtro.
+    document.querySelector?.(".mowa-resumen-estados")?.addEventListener?.("click", event => {
+        const tarjeta = event.target.closest?.("[data-estado]");
+        if (!tarjeta) return;
+        document.getElementById("mowaEstado").value = tarjeta.dataset.estado;
         document.getElementById("mowaTipoGestion").value = "";
         document.getElementById("mowaCartera").value = "";
         document.getElementById("mowaBuscar").value = "";
@@ -245,10 +249,42 @@ async function cargarAsignacionesMowa() {
         mowaAgentes = result.agentes || [];
         mowaAsignaciones = new Map((result.asignaciones || []).map(a =>
             [claveAsignacionMowa(a.idcartera, a.idcliente), a]));
+        pintarFiltroAgenteMowa();
         pintarMowa();
     } catch (error) {
         avisoMowa(error.message || "No se pudieron cargar las asignaciones.", true);
     }
+}
+
+// Filtro «Agente asignado» (Hardy, 07/12/2026): además de Sin asignar / Asignadas, cada agente con clientes
+// asignados, para revisar y descargar (Exportar Excel) solo lo suyo.
+function pintarFiltroAgenteMowa() {
+    const select = document.getElementById("mowaAsignacionFiltro");
+    const actual = select.value;
+    const agentes = new Map();
+    for (const a of mowaAsignaciones.values()) {
+        if (!agentes.has(a.agente_usuario)) agentes.set(a.agente_usuario, a.agente_nombre || a.agente_usuario);
+    }
+    const ordenados = [...agentes].sort((a, b) => String(a[1]).localeCompare(String(b[1]), "es"));
+    select.innerHTML = '<option value="">Todos</option><option value="SIN_ASIGNAR">Sin asignar</option>' +
+        '<option value="ASIGNADAS">Asignados (cualquier agente)</option>' +
+        (ordenados.length ? `<optgroup label="Asignados a">${ordenados.map(([usuario, nombre]) =>
+            `<option value="AGENTE:${escMowa(usuario)}">${escMowa(nombre)}</option>`).join("")}</optgroup>` : "");
+    select.value = [...(select.options || [])].some(o => o.value === actual) ? actual : "";
+}
+
+function coincideAsignacionMowa(grupo) {
+    const filtro = mowaPuedeAsignar ? document.getElementById("mowaAsignacionFiltro").value : "";
+    if (!filtro) return true;
+    const asignacion = mowaAsignaciones.get(claveAsignacionMowa(grupo.ultimo.idcartera, grupo.ultimo.idcliente));
+    if (filtro === "SIN_ASIGNAR") return !asignacion;
+    if (filtro === "ASIGNADAS") return Boolean(asignacion);
+    return Boolean(asignacion) && `AGENTE:${asignacion.agente_usuario}` === filtro;
+}
+
+function textoFiltroAgenteMowa() {
+    const select = document.getElementById("mowaAsignacionFiltro");
+    return mowaPuedeAsignar && select.value ? select.options?.[select.selectedIndex]?.textContent || select.value : null;
 }
 
 async function cargarBandejaMowa() {
@@ -349,12 +385,18 @@ function agentesComunesMowa(carteras) {
     for (const agente of mowaAgentes) {
         if (!carteras.includes(Number(agente.idcartera))) continue;
         const actual = porUsuario.get(agente.usuario) || {usuario: agente.usuario,
-            nombre: agente.nombre, carteras: new Set()};
+            nombre: agente.nombre, perfil: agente.perfil || "GESTOR", carteras: new Set()};
         actual.carteras.add(Number(agente.idcartera));
         porUsuario.set(agente.usuario, actual);
     }
+    // Gestores primero; los supervisores al final, marcados como tales.
     return [...porUsuario.values()].filter(a => carteras.every(c => a.carteras.has(c)))
-        .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es"));
+        .sort((a, b) => (a.perfil === "SUPERVISOR") - (b.perfil === "SUPERVISOR")
+            || String(a.nombre).localeCompare(String(b.nombre), "es"));
+}
+
+function etiquetaPerfilMowa(agente) {
+    return agente?.perfil === "SUPERVISOR" ? ' <span class="mowa-tag-supervisor">Supervisor</span>' : "";
 }
 
 function abrirAsignacionMowa(grupo) {
@@ -398,11 +440,12 @@ function pintarAgentesAsignacionMowa() {
     const visibles = mowaAgentesModal.filter(a => `${a.nombre} ${a.usuario}`
         .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().includes(termino));
     document.getElementById("mowaAsignarLista").innerHTML = visibles.length
-        ? visibles.map(a => `<button type="button" role="option" data-agente="${escMowa(a.usuario)}" aria-selected="${a.usuario === elegido}"><strong>${escMowa(a.nombre || a.usuario)}</strong><small>${escMowa(a.usuario)}</small></button>`).join("")
+        ? visibles.map(a => `<button type="button" role="option" data-agente="${escMowa(a.usuario)}" aria-selected="${a.usuario === elegido}"><strong>${escMowa(a.nombre || a.usuario)}${etiquetaPerfilMowa(a)}</strong><small>${escMowa(a.usuario)}</small></button>`).join("")
         : `<div class="mowa-agentes-vacio">${mowaAgentesModal.length ? "No hay agentes con ese nombre o DNI." : "No hay agentes disponibles para esta selección."}</div>`;
     const agente = mowaAgentesModal.find(a => a.usuario === elegido);
     document.getElementById("mowaAsignarSeleccionado").textContent = agente
-        ? `Seleccionado: ${agente.nombre} · ${agente.usuario}` : "Selecciona un agente";
+        ? `Seleccionado: ${agente.nombre} · ${agente.usuario}${agente.perfil === "SUPERVISOR" ? " (supervisor)" : ""}`
+        : "Selecciona un agente o supervisor";
 }
 
 async function guardarAsignacionMowa(event) {
@@ -430,6 +473,7 @@ async function guardarAsignacionMowa(event) {
         const nombre = mowaAgentesModal.find(a => a.usuario === agente)?.nombre || agente;
         for (const item of guardadas) mowaAsignaciones.set(
             claveAsignacionMowa(item.idcartera, item.idcliente), {...item, agente_nombre: nombre});
+        pintarFiltroAgenteMowa();
         mowaSeleccionados.clear();
         document.getElementById("mowaAsignarModal").close();
         pintarMowa();
@@ -476,7 +520,7 @@ async function cargarControlMowa() {
         document.getElementById("mowaControlAlcance").textContent = `${result.respuestas} respuestas · desde ${formatoFechaSoloMowa(result.desde)}`;
         document.getElementById("mowaControlEstados").textContent = `${textoPorEstadoMowa(result.por_estado)} · ${result.atendidos_asignados || 0} atendidos asignados`;
         document.getElementById("mowaControlAgentes").innerHTML = (result.agentes || []).length
-            ? result.agentes.map(a => `<div class="mowa-control-agente"><div><strong>${escMowa(a.nombre)}</strong><small>${escMowa(a.usuario)} · ${Number(a.clientes || 0)} por atender${a.primera_recepcion ? ` · primera espera ${escMowa(formatoFechaSoloMowa(a.primera_recepcion))}` : ""}</small></div><div><b>${Number(a.sin_gestion || 0)}</b><small>Sin gestión</small></div><div><b>${Number(a.intentados || 0)}</b><small>Intentados NOC</small></div><div><b>${Number(a.respondidos_sms || 0)}</b><small>Respondidos SMS</small></div><div><b>${Number(a.atendidos || 0)}</b><small>Atendidos</small></div><button type="button" data-control-agente="${escMowa(a.usuario)}" ${a.clientes ? "" : "disabled"}>Ver pendientes</button></div>`).join("")
+            ? result.agentes.map(a => `<div class="mowa-control-agente"><div><strong>${escMowa(a.nombre)}${etiquetaPerfilMowa(a)}</strong><small>${escMowa(a.usuario)} · ${Number(a.clientes || 0)} por atender${a.primera_recepcion ? ` · primera espera ${escMowa(formatoFechaSoloMowa(a.primera_recepcion))}` : ""}</small></div><div><b>${Number(a.sin_gestion || 0)}</b><small>Sin gestión</small></div><div><b>${Number(a.intentados || 0)}</b><small>Intentados NOC</small></div><div><b>${Number(a.respondidos_sms || 0)}</b><small>Respondidos SMS</small></div><div><b>${Number(a.atendidos || 0)}</b><small>Atendidos</small></div><button type="button" data-control-agente="${escMowa(a.usuario)}" ${a.clientes ? "" : "disabled"}>Ver pendientes</button></div>`).join("")
             : '<p class="mowa-small">No hay agentes en las carteras seleccionadas.</p>';
         const sync = result.sincronizacion;
         const ultimo = sync?.ultimo_intento;
@@ -533,10 +577,11 @@ async function abrirDetalleControlMowa(agente, desplazar = true) {
         mowaAdvertenciasConsulta = result.advertencias || [];
         mowaExcluidasInactivas = 0;
         document.getElementById("mowaEstado").value = "POR_ATENDER";
+        pintarFiltroAgenteMowa();
         document.getElementById("mowaAsignacionFiltro").value = "";
         document.getElementById("mowaOrden").value = "antiguo";
         document.getElementById("mowaBuscar").value = "";
-        document.getElementById("mowaCardPendientesTitulo").textContent = "Por atender (acumulado)";
+        document.getElementById("mowaCardPendientesTitulo").textContent = "Sin gestión (acumulado)";
         document.getElementById("mowaExportar").textContent = "Excel de asignaciones";
         document.getElementById("mowaExportar").title = "Incluye todos los pendientes del grupo abierto, aunque uses Buscar o cambies de página.";
         actualizarCarterasMowa();
@@ -659,7 +704,7 @@ async function consultarMowa(event) {
     mowaCarteraAcumulada = null;
     mowaModoControl = false;
     mowaControlFiltro = null;
-    document.getElementById("mowaCardPendientesTitulo").textContent = "Por atender (rango)";
+    document.getElementById("mowaCardPendientesTitulo").textContent = "Sin gestión (rango)";
     document.getElementById("mowaExportar").textContent = "Exportar Excel";
     document.getElementById("mowaExportar").removeAttribute("title");
     mowaFilas = [];
@@ -749,11 +794,15 @@ async function cargarSinAtenderMowa(cuenta) {
         if (solicitud !== mowaResumenSolicitud) return;
         if (!response.ok) throw new Error(result.detail || "No se pudo calcular.");
         mowaSinAtenderResumen = result;
-        total.textContent = String(result.clientes);
-        detalle.textContent = `${textoPorEstadoMowa(result.por_estado)} · ${result.respuestas} ${result.respuestas === 1 ? "respuesta" : "respuestas"} · ${result.clientes_ayer_hoy} de ayer y hoy · desde ${formatoFechaSoloMowa(result.desde)}${result.completo === false ? " · parcial" : ""}${result.sincronizacion?.desactualizada ? " · carga desactualizada" : ""}`;
-        tarjeta.disabled = !result.clientes;
+        // La tarjeta cuenta solo a los clientes SIN NINGUNA gestión después de su respuesta (Hardy, 07/12/2026).
+        // Los intentados (solo NOC) y los respondidos por SMS siguen por atender, pero se muestran aparte.
+        const estados = result.por_estado || {};
+        const sinGestion = Number(estados.PENDIENTE || 0);
+        total.textContent = String(sinGestion);
+        detalle.textContent = `Además por atender: ${Number(estados.INTENTADA || 0)} intentados solo NOC · ${Number(estados.RESPONDIDA_SMS || 0)} respondidos por SMS · desde ${formatoFechaSoloMowa(result.desde)}${result.completo === false ? " · parcial" : ""}${result.sincronizacion?.desactualizada ? " · carga desactualizada" : ""}`;
+        tarjeta.disabled = !sinGestion;
         document.getElementById("mowaVerCarteras").disabled = Boolean(mowaConsultaAbort);
-        tarjeta.classList?.toggle("mowa-pulsante", result.clientes > 0);
+        tarjeta.classList?.toggle("mowa-pulsante", sinGestion > 0);
         pintarSincronizacionMowa(result.sincronizacion);
     } catch (error) {
         if (solicitud !== mowaResumenSolicitud) return;
@@ -840,7 +889,7 @@ async function verPendientesCarteraMowa(cartera) {
         document.getElementById("mowaTipoGestion").value = "";
         document.getElementById("mowaOrden").value = "antiguo";
         document.getElementById("mowaBuscar").value = "";
-        document.getElementById("mowaCardPendientesTitulo").textContent = "Por atender (acumulado)";
+        document.getElementById("mowaCardPendientesTitulo").textContent = "Sin gestión (acumulado)";
         document.getElementById("mowaExportar").textContent = "Excel de cartera";
         document.getElementById("mowaExportar").title = "Incluye todos los pendientes de esta cartera, aunque uses Buscar en la tabla.";
         actualizarCarterasMowa();
@@ -872,12 +921,13 @@ async function descargarSinAtenderMowa(cartera = null, desdeTabla = false) {
         const params = new URLSearchParams();
         if (cuenta) params.set("cuenta", cuenta);
         if (cartera) params.set("cartera", String(cartera));
+        if (!cartera && !desdeTabla) params.set("estado", "PENDIENTE");   // la tarjeta: solo sin gestión
         const response = await fetchConSesion(`${MOWA_RAIZ}/sin-atender/excel${params.toString() ? `?${params}` : ""}`);
         if (!response.ok) {
             const error = await response.json().catch(() => ({}));
             throw new Error(error.detail || "No se pudo generar el Excel.");
         }
-        const nombre = nombreDescargaMowa(response, `SMS_sin_atender${cartera ? `_C${cartera}` : ""}_${fechaLocal(new Date())}.xlsx`);
+        const nombre = nombreDescargaMowa(response, `${cartera || desdeTabla ? "SMS_sin_atender" : "SMS_sin_gestion"}${cartera ? `_C${cartera}` : ""}_${fechaLocal(new Date())}.xlsx`);
         const objeto = URL.createObjectURL(await response.blob());
         const enlace = document.createElement("a");
         enlace.href = objeto;
@@ -889,7 +939,7 @@ async function descargarSinAtenderMowa(cartera = null, desdeTabla = false) {
     } catch (error) {
         avisoMowa(error.message || "No se pudo generar el Excel.", true);
     } finally {
-        accion.textContent = "Descargar Excel de pendientes";
+        accion.textContent = "Descargar Excel sin gestión";
         tarjeta.disabled = document.getElementById("mowaSinAtenderTotal").textContent === "0";
         if (desdeTabla) {
             botonTabla.textContent = "Excel de cartera";
@@ -931,7 +981,7 @@ function agregarFilasMowa(nuevas) {
 
 function textoInactivasMowa() {
     if (!mowaExcluidasInactivas) return "";
-    return ` · ${mowaExcluidasInactivas} ${mowaExcluidasInactivas === 1 ? "respuesta oculta" : "respuestas ocultas"} por cliente inactivo en SISCOB`;
+    return ` · ${mowaExcluidasInactivas} ${mowaExcluidasInactivas === 1 ? "respuesta oculta" : "respuestas ocultas"} por cliente inactivo o con condición CA en SISCOB`;
 }
 
 // La agrupación solo cambia cuando llegan filas nuevas; filtros, búsqueda y
@@ -970,14 +1020,16 @@ function actualizarResumenMowa(completo, hayDatos) {
     const contar = estado => grupos.filter(r => estado === "POR_ATENDER"
         ? MOWA_POR_ATENDER.includes(r.estado) : r.estado === estado).length;
     for (const [id, estado] of [
-        ["mowaPendientes", "POR_ATENDER"], ["mowaAtendidas", "ATENDIDA"],
-        ["mowaSinVerificar", "SIN_VERIFICAR"],
+        ["mowaPendientes", "PENDIENTE"], ["mowaIntentadas", "INTENTADA"], ["mowaRespondidasSms", "RESPONDIDA_SMS"],
+        ["mowaAtendidas", "ATENDIDA"], ["mowaSinVerificar", "SIN_VERIFICAR"],
     ]) {
+        const el = document.getElementById(id);
+        if (!el) continue;
         const cantidad = contar(estado);
-        document.getElementById(id).textContent = !hayDatos ? "—" : (completo ? String(cantidad) : `${cantidad}+`);
+        el.textContent = !hayDatos ? "—" : (completo ? String(cantidad) : `${cantidad}+`);
     }
     const card = document.getElementById("mowaCardPendientes");
-    card.classList?.toggle("mowa-pulsante", contar("POR_ATENDER") > 0);
+    card.classList?.toggle("mowa-pulsante", contar("PENDIENTE") > 0);
     const cuenta = document.getElementById("mowaCuenta").value;
     document.getElementById("mowaCardAlcance").textContent =
         mowaModoControl
@@ -1012,9 +1064,7 @@ function filtrarOrdenarMowa() {
         (!tipoGestion || g.filas.some(r => r.gestion_posterior &&
             (tipoGestion === "SIN_CLASIFICAR" ? !r.gestion_posterior_tipo : r.gestion_posterior_tipo === tipoGestion))) &&
         (!cartera || String(g.ultimo.idcartera) === cartera) &&
-        (!mowaPuedeAsignar || !document.getElementById("mowaAsignacionFiltro").value ||
-            (document.getElementById("mowaAsignacionFiltro").value === "ASIGNADAS") ===
-            mowaAsignaciones.has(claveAsignacionMowa(g.ultimo.idcartera, g.ultimo.idcliente))) &&
+        coincideAsignacionMowa(g) &&
         g.filas.some(r => `${r.dni} ${r.cliente} ${r.telefono} ${r.texto} ${r.mensaje_enviado} ${r.gestion_posterior_texto} ${r.campana} ${r.cuenta}`.toLowerCase().includes(buscar)));
     for (const grupo of grupos) {
         grupo.gestion = [...grupo.filas].reverse().find(r => r.gestion_posterior &&
@@ -1082,6 +1132,10 @@ function pintarMowa() {
             <td>${renderGestionMowa(r)}</td>
         </tr>`;
     }).join("") : `<tr><td colspan="${mowaPuedeAsignar ? 7 : 6}" class="mowa-vacio">Sin conversaciones para estos filtros.</td></tr>`;
+    const estadoFiltro = document.getElementById("mowaEstado").value;
+    for (const tarjeta of document.querySelectorAll?.(".mowa-card-estado") || []) {
+        tarjeta.classList?.toggle("mowa-activa", tarjeta.dataset.estado === estadoFiltro);
+    }
     if (mowaModoBandeja) pintarAtendidosMowa();
 }
 
@@ -1122,6 +1176,7 @@ function datosExportMowa() {
         cuenta: document.getElementById("mowaCuenta").value || null,
         estado_filtro: document.getElementById("mowaEstado").value || null,
         tipo_gestion_filtro: document.getElementById("mowaTipoGestion").value || null,
+        agente_filtro: textoFiltroAgenteMowa(),
         etiqueta_rango: "Respuestas recibidas",
         completo: mowaConsultaCompleta,
         advertencias: mowaAdvertenciasConsulta,

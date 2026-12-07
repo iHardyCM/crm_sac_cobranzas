@@ -6,9 +6,14 @@ from app.core.db_siscob import engine_siscob
 
 TIPO_RESPUESTA_SMS = "RESPUESTA_SMS"
 
+# Hardy, 07/12/2026: además de gestores, los supervisores también pueden recibir clientes
+# (quedan como responsables; su vista no cambia porque ya ven todas sus carteras).
+_PERFIL_ASIGNABLE = """CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(U.TipoUsuario,'')))) = 'GESTOR' THEN 'GESTOR'
+                   WHEN UPPER(ISNULL(U.TipoUsuario,'')) LIKE '%SUPERVISOR%' THEN 'SUPERVISOR' END"""
+
 
 def listar_agentes(carteras: set[int] | None) -> list[dict]:
-    """Solo gestores activos con acceso vigente al CRM."""
+    """Gestores y supervisores activos con acceso vigente al CRM; ``perfil`` los distingue."""
     params = {}
     filtro = ""
     if carteras is not None:
@@ -19,7 +24,8 @@ def listar_agentes(carteras: set[int] | None) -> list[dict]:
     with engine_siscob.connect() as conn:
         filas = conn.execute(text(f"""
             SELECT LTRIM(RTRIM(U.Usuario)) AS usuario, C.IdCartera AS idcartera,
-                   LTRIM(RTRIM(CONCAT(ISNULL(U.Nombres,''), ' ', ISNULL(U.Apellidos,'')))) AS nombre
+                   LTRIM(RTRIM(CONCAT(ISNULL(U.Nombres,''), ' ', ISNULL(U.Apellidos,'')))) AS nombre,
+                   {_PERFIL_ASIGNABLE} AS perfil
             FROM SISCOB.dbo.Usuario U
             JOIN CobAuto.dbo.CRM_USUARIO_ACCESO A
               ON A.USUARIO COLLATE DATABASE_DEFAULT = U.Usuario COLLATE DATABASE_DEFAULT
@@ -33,10 +39,10 @@ def listar_agentes(carteras: set[int] | None) -> list[dict]:
                 WHERE SC.usuario COLLATE DATABASE_DEFAULT = U.Usuario COLLATE DATABASE_DEFAULT
                   AND SC.activo = 1
             ) C
-            WHERE U.TipoUsuario = 'GESTOR' AND U.Estado = 'A'
+            WHERE {_PERFIL_ASIGNABLE} IS NOT NULL AND U.Estado = 'A'
               AND A.FLG_ACTIVO = 1 AND A.PASSWORD_HASH IS NOT NULL
               AND ISNULL(V.PERMITIDO, 1) = 1 {filtro}
-            ORDER BY C.IdCartera, U.Apellidos, U.Nombres
+            ORDER BY C.IdCartera, perfil, U.Apellidos, U.Nombres
         """), params).mappings().all()
     return [dict(f) for f in filas]
 
@@ -88,14 +94,14 @@ def asignar_lote(tipo: str, clientes: list[tuple[int, int]], agente: str, actor:
     resultados = []
     with engine_siscob.begin() as conn:
         for idcartera in sorted({cartera for cartera, _ in claves}):
-            habilitado = conn.execute(text("""
+            habilitado = conn.execute(text(f"""
                 SELECT 1 FROM SISCOB.dbo.Usuario U
                 JOIN CobAuto.dbo.CRM_USUARIO_ACCESO A
                   ON A.USUARIO COLLATE DATABASE_DEFAULT = U.Usuario COLLATE DATABASE_DEFAULT
                 LEFT JOIN CobAuto.dbo.CRM_USUARIO_VISTA V
                   ON V.USUARIO COLLATE DATABASE_DEFAULT = U.Usuario COLLATE DATABASE_DEFAULT
                  AND V.VISTA = 'respuestas_mowa'
-                WHERE U.Usuario=:agente AND U.TipoUsuario='GESTOR'
+                WHERE U.Usuario=:agente AND {_PERFIL_ASIGNABLE} IS NOT NULL
                   AND U.Estado='A' AND A.FLG_ACTIVO=1 AND A.PASSWORD_HASH IS NOT NULL
                   AND ISNULL(V.PERMITIDO, 1) = 1
                   AND (U.IdCartera=:cartera OR EXISTS (

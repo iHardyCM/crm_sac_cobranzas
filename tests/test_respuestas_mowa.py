@@ -471,6 +471,34 @@ class RespuestasMowaTests(unittest.TestCase):
             mowa._enriquecer_clientes([fila], None)
         self.assertEqual((fila["idcliente"], fila["estado"]), (11, "PENDIENTE"))
 
+    def test_condicion_ca_se_trata_como_inactivo(self):
+        fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 0,
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
+        clientes = [{"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "Con CA",
+                     "estado_cliente": "A", "condicion": "ca ", "gestion_fecha": None, "gestion_hora": None}]
+        with patch.object(mowa, "engine_siscob", _Motor(clientes)):
+            mowa._enriquecer_clientes([fila], None)
+            self.assertEqual(fila["estado"], "INACTIVO")
+            self.assertTrue(fila["excluido_por_condicion"])
+            self.assertIn("condición CA", fila["motivo"])
+            filas, excluidas, _ = mowa.clasificar_respuestas([dict(fila)], None, [])
+        self.assertEqual((filas, excluidas), ([], 1))
+
+    def test_registro_ca_anterior_y_activo_en_misma_cartera_usa_el_activo(self):
+        fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 0,
+                "telefono": "999111222", "recibido": "2026-11-19T10:15:00",
+                "estado": "SIN_VINCULAR", "idcartera": None}
+        clientes = [
+            {"dni": "12345678", "idcliente": 10, "idcartera": 126, "cliente": "Con CA",
+             "estado_cliente": "A", "condicion": "CA", "gestion_fecha": None, "gestion_hora": None},
+            {"dni": "12345678", "idcliente": 11, "idcartera": 126, "cliente": "Gestionable",
+             "estado_cliente": "A", "condicion": "PD", "gestion_fecha": None, "gestion_hora": None},
+        ]
+        with patch.object(mowa, "engine_siscob", _Motor(clientes)):
+            mowa._enriquecer_clientes([fila], None)
+        self.assertEqual((fila["idcliente"], fila["estado"]), (11, "PENDIENTE"))
+
     def test_inactivo_en_otra_cartera_sigue_siendo_ambiguo(self):
         fila = {"cuenta": "COMPARVIGENTE", "dni": "12345678", "cartera_mowa": 0,
                 "recibido": "2026-11-19T10:15:00", "estado": "SIN_VINCULAR", "idcartera": None}

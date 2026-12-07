@@ -76,6 +76,28 @@ class ExportacionMowaTests(unittest.TestCase):
             self.assertEqual(valores["Tipo primera gestión"], "NOC")
             self.assertEqual(valores["Indicador"], "No contesta")
 
+    def test_excel_con_asignaciones_muestra_agente_y_sin_asignar(self):
+        otro = {**self.fila, "idcliente": 12, "dni": "11111111", "cliente": "Cliente B", "id": "9"}
+        datos = {**self.datos, "conversaciones": [
+            {"estado": "PENDIENTE", "filas": [self.fila]}, {"estado": "INTENTADA", "filas": [otro]}]}
+        mapa = {(117, 11): {"agente_usuario": "45678901", "agente_nombre": "Ana Ruiz",
+                            "fecha_asignacion": "2026-12-07 10:30"}}
+        libro = load_workbook(BytesIO(generar_excel_respuestas(datos, {117}, mapa)), read_only=True)
+        filas = list(libro["Clientes"].iter_rows(values_only=True))
+        encabezados = filas[0]
+        self.assertEqual(encabezados[:4], ("Estado conversación", "Asignado a", "Usuario asignado", "Fecha de asignación"))
+        por_dni = {f[encabezados.index("DNI")]: f for f in filas[1:]}
+        self.assertEqual(por_dni["04066636"][1:4], ("Ana Ruiz", "45678901", "2026-12-07 10:30"))
+        self.assertEqual(por_dni["11111111"][1], "Sin asignar")
+        self.assertEqual(por_dni["04066636"][encabezados.index("Respuestas")], 1)   # sigue siendo número
+        resp = list(libro["Respuestas"].iter_rows(values_only=True))
+        self.assertEqual(resp[0][-2:], ("Asignado a", "Usuario asignado"))
+        self.assertEqual(resp[1][-2:], ("Ana Ruiz", "45678901"))
+
+    def test_excel_sin_asignaciones_no_agrega_columnas(self):
+        libro = load_workbook(BytesIO(generar_excel_respuestas(self.datos, {117})), read_only=True)
+        self.assertNotIn("Asignado a", [c.value for c in libro["Clientes"][1]])
+
 
 if __name__ == "__main__":
     unittest.main()

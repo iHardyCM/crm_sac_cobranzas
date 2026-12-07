@@ -340,8 +340,18 @@ def _fecha_gestion(fecha: Any, hora: Any) -> datetime | None:
     return base if base.time() != time.min else None
 
 
+# Condiciones de SISCOB (Condicion.Codigo del cliente) que ya no se gestionan por SMS (Hardy, 07/12/2026): el
+# cliente se trata como inactivo, no sale en la vista, en el control ni en la bandeja, y se cuenta como oculto.
+CONDICIONES_NO_GESTIONABLES = frozenset({"CA"})
+
+
+def _condicion_excluida(cliente: dict) -> bool:
+    return str(cliente.get("condicion") or "").strip().upper() in CONDICIONES_NO_GESTIONABLES
+
+
 def _cliente_activo(cliente: dict) -> bool:
-    return str(cliente.get("estado_cliente") or "").strip().upper() in ESTADOS_CLIENTE_ACTIVO
+    return (str(cliente.get("estado_cliente") or "").strip().upper() in ESTADOS_CLIENTE_ACTIVO
+            and not _condicion_excluida(cliente))
 
 
 def _telefono_gestion(valor: Any) -> int | None:
@@ -534,8 +544,10 @@ def _enriquecer_clientes(filas: list[dict], carteras_permitidas: set[int] | None
         sql = text(f"""
             SELECT CL.Dni AS dni, CL.IdCliente AS idcliente,
                    CL.IdCartera AS idcartera, CL.NombreCliente AS cliente,
-                   UPPER(LTRIM(RTRIM(ISNULL(CL.Estado, '')))) AS estado_cliente
+                   UPPER(LTRIM(RTRIM(ISNULL(CL.Estado, '')))) AS estado_cliente,
+                   UPPER(LTRIM(RTRIM(ISNULL(CO.Codigo, '')))) AS condicion
             FROM SISCOB.dbo.CLIENTE CL WITH(NOLOCK)
+            LEFT JOIN SISCOB.dbo.Condicion CO WITH(NOLOCK) ON CO.IdCondicion = CL.IdCondicion
             WHERE CL.Dni IN ({dni_sql}) AND CL.IdCartera IN ({cartera_sql})
         """)
         with engine_siscob.connect() as conn:
@@ -563,7 +575,11 @@ def _enriquecer_clientes(filas: list[dict], carteras_permitidas: set[int] | None
             if opciones and not activas:
                 # Todos los candidatos están inactivos: sea cual sea el cliente
                 # real, ya no se gestiona. Se excluye de la vista.
-                fila.update(estado="INACTIVO", motivo="Cliente inactivo en SISCOB.",
+                condicion = any(_condicion_excluida(c) for c in opciones)
+                fila.update(estado="INACTIVO",
+                            motivo=("Cliente con condición CA en SISCOB." if condicion
+                                    else "Cliente inactivo en SISCOB."),
+                            excluido_por_condicion=condicion,
                             carteras_inactivas=sorted({int(c["idcartera"]) for c in opciones}))
                 continue
             # Un mismo DNI puede tener un registro inactivo anterior y uno
@@ -756,6 +772,8 @@ def _verificar_ancla(cuenta: str, campana_id: int, respuesta_id: int, mensaje_id
         raise ValueError("No se pudo verificar un celular peruano válido para esta respuesta.")
     _enriquecer_clientes([fila], carteras_permitidas)
     if fila["estado"] == "INACTIVO":
+        if fila.get("excluido_por_condicion"):
+            raise ValueError("El cliente tiene condición CA en SISCOB; ya no se le responde desde aquí.")
         raise ValueError("El cliente está inactivo en SISCOB; ya no se le puede responder desde aquí.")
     if not fila["idcliente"] or (carteras_permitidas is not None
                                   and fila["idcartera"] not in carteras_permitidas):

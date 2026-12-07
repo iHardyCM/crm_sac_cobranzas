@@ -57,8 +57,9 @@ async function probarConsultaConCuenta() {
         },
         fetchConSesion: async ruta => {
             if (ruta.includes('/sin-atender')) return {ok: true, json: async () => ({
-                clientes: 2, respuestas: 3, clientes_ayer_hoy: 1, desde: '2026-11-01', completo: true,
-                por_cartera: [{idcartera: 112, clientes: 2}],
+                clientes: 5, respuestas: 6, clientes_ayer_hoy: 1, desde: '2026-11-01', completo: true,
+                por_estado: {PENDIENTE: 2, INTENTADA: 3, RESPONDIDA_SMS: 0},
+                por_cartera: [{idcartera: 112, clientes: 5}],
                 sincronizacion: {fin: '2026-11-20T09:50:00', resultado: 'OK', desactualizada: false},
             })};
             rutaConsultada = ruta;
@@ -85,8 +86,9 @@ async function probarConsultaConCuenta() {
     ]), /PROPIA_BIZNES: Mowa excedió el tiempo de lectura\. \(2 veces\)/);
     await contexto.consultarMowa({preventDefault() {}});
     assert.match(rutaConsultada, /\/respuestas-mowa\/recibidas\?desde=2026-11-16&hasta=2026-11-19&cuenta=MI_BANCO_CAS/);
-    assert.equal(elementos.mowaSinAtenderTotal.textContent, '2');
-    assert.match(elementos.mowaSinAtenderDetalle.textContent, /3 respuestas · 1 de ayer y hoy/);
+    assert.equal(elementos.mowaSinAtenderTotal.textContent, '2');   // solo sin gestión
+    assert.match(elementos.mowaSinAtenderDetalle.textContent, /3 intentados solo NOC · 0 respondidos por SMS/);
+    assert.match(elementos.mowaSinAtenderDetalle.textContent, /desde 01\/11\/2026/);
     assert.equal(elementos.mowaSinAtender.disabled, false);
     assert.match(elementos.mowaConsultaHora.textContent, /sin actualización reciente/);
     assert.equal(elementos.mowaPendientes.textContent, '1');
@@ -168,7 +170,7 @@ async function probarConsultaConCuenta() {
     contexto.fetchConSesion = async ruta => {
         if (ruta.includes('/sin-atender')) return {ok: true, json: async () => ({
             clientes: 6, respuestas: 6, clientes_ayer_hoy: 0, desde: '2026-11-01', completo: true,
-            por_cartera: [{idcartera: 124, clientes: 6}]})};
+            por_estado: {PENDIENTE: 6}, por_cartera: [{idcartera: 124, clientes: 6}]})};
         llamadas.push(ruta);
         return {ok: true, json: async () => ({
             data: ['01', '08', '15', '22', '29', '29'].map((dia, i) => ({
@@ -220,7 +222,7 @@ async function probarConsultaConCuenta() {
     };
     elementos.mowaSinAtenderTotal.textContent = '6';
     await contexto.descargarSinAtenderMowa();
-    assert.match(rutaExcel, /\/respuestas-mowa\/sin-atender\/excel$/);
+    assert.match(rutaExcel, /\/respuestas-mowa\/sin-atender\/excel\?estado=PENDIENTE$/);
     assert.match(descarga, /SMS_sin_atender_2026-11-20\.xlsx/);
     contexto.abrirCarterasMowa();
     assert.match(elementos.mowaDona.innerHTML, /data-cartera="124"/);
@@ -329,7 +331,8 @@ async function probarCargaAutomatica(alcance, agente = false) {
                     }]}]})};
             }
             if (ruta.includes('/sin-atender')) return {ok: true, json: async () => ({
-                clientes: 1, respuestas: 1, clientes_ayer_hoy: 1, desde: '2026-11-01', completo: true})};
+                clientes: 1, respuestas: 1, clientes_ayer_hoy: 1, desde: '2026-11-01', completo: true,
+                por_estado: {PENDIENTE: 1}})};
             consultas.push(ruta);
             return {ok: true, json: async () => ({data: [{
                 cuenta: 'COMPARCARTIGO', campana_id: 1, id: '1', idcliente: 11,

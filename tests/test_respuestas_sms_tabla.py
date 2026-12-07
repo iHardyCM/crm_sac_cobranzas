@@ -238,6 +238,39 @@ class RutasTablaTests(unittest.TestCase):
         self.assertRegex(respuesta.headers["content-disposition"],
                          r'filename="SMS_sin_atender_C124_\d{8}_\d{6}\.xlsx"')
 
+    def test_excel_sin_gestion_filtra_estado_y_pone_agente(self):
+        def grupo(estado, idcliente):
+            return {"estado": estado, "filas": [{
+                "cuenta": "COMPARCARTIGO", "campana_id": 1, "campana": "C", "id": str(idcliente), "mensaje_id": "5",
+                "idcartera": 124, "idcliente": idcliente, "dni": str(idcliente), "cliente": "X", "telefono": "999",
+                "recibido": "2026-11-19T10:00:00", "texto": "Hola", "estado": estado}]}
+        resultado = {"clientes": 3, "respuestas": 3, "desde": "2026-11-01", "completo": True, "advertencias": [],
+                     "grupos": [grupo("PENDIENTE", 1), grupo("INTENTADA", 2), grupo("RESPONDIDA_SMS", 3)]}
+        asignadas = [{"idcartera": 124, "idcliente": 1, "agente_usuario": "777", "agente_nombre": "Luis"}]
+        import asyncio
+
+        async def correr():
+            return await rutas.excel_sin_atender(cuenta=None, cartera=None, estado="PENDIENTE",
+                                                 usuario=self.supervisor)
+        with patch.object(rutas.tabla, "sin_atender", return_value=resultado), \
+                patch.object(rutas.asignaciones, "listar", return_value=asignadas):
+            respuesta = asyncio.run(correr())
+        libro = load_workbook(BytesIO(respuesta.body))
+        filas = list(libro["Clientes"].iter_rows(values_only=True))
+        self.assertEqual(len(filas), 2)
+        self.assertEqual(filas[1][:2], ("PENDIENTE", "Luis"))
+        metadatos = {a: b for a, b in libro["Consulta"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(metadatos["Estado filtrado"], "SIN GESTIÓN")
+        self.assertRegex(respuesta.headers["content-disposition"], r'filename="SMS_sin_gestion_C124_')
+
+    def test_excel_sin_atender_rechaza_estado_desconocido(self):
+        with patch.object(rutas.tabla, "sin_atender") as calcular:
+            with self.assertRaises(HTTPException) as error:
+                rutas.excel_sin_atender(cuenta=None, cartera=None, estado="ATENDIDA",
+                                        usuario=self.supervisor).send(None)
+        self.assertEqual(error.exception.status_code, 400)
+        calcular.assert_not_called()
+
     def test_nombre_excel_sms(self):
         ahora = datetime(2026, 11, 20, 10, 5, 12)
         self.assertEqual(rutas.nombre_excel_sms("SMS_sin_atender", [124, 124], False, ahora=ahora),
