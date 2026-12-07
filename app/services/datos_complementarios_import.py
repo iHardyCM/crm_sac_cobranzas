@@ -45,7 +45,11 @@ FILAS_POR_INSERT = 5000
 LARGO_MAXIMO = 500
 HOJA_SEARCH = "BUSQUEDA PERSONAL"
 CARPETA_RESULTADOS = Path(__file__).resolve().parents[2] / "uploads" / "search_resultados"
-HORAS_RESULTADOS = 24
+HORAS_RESULTADOS = 24          # previas sin guardar; las cargas guardadas conservan sus teléfonos
+# Descargas de teléfonos (Hardy, 05/12/2026): 24 meses, 36 meses y más de 36 meses. Un solo archivo de carga.
+OPCIONES_TELEFONOS = (("RECIENTES_24", "RECIENTES", 24), ("RECIENTES_36", "RECIENTES", 36),
+                      ("ANTIGUOS_36", "ANTIGUOS", 36))
+SUFIJOS_TELEFONOS = {("RECIENTES", 24): "24M", ("RECIENTES", 36): "36M", ("ANTIGUOS", 36): "MAS_36M"}
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 logger = logging.getLogger(__name__)
 
@@ -226,16 +230,72 @@ def preparar(archivos: Sequence[Tuple[str, bytes]]):
     return todo, avisos, detalle, lectura_total
 
 
+def _leer_meta(carpeta: Path) -> Optional[Dict[str, Any]]:
+    try:
+        return json.loads((carpeta / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def _limpiar_resultados(ahora: float | None = None) -> None:
+    """Borra las previas de más de 24 h que no se guardaron. Las cargas guardadas se conservan: desde
+    "Datos ya cargados" se siguen descargando sus teléfonos."""
     if not CARPETA_RESULTADOS.exists():
         return
     limite = (ahora or reloj.time()) - HORAS_RESULTADOS * 3600
     for carpeta in CARPETA_RESULTADOS.iterdir():
         try:
             if carpeta.is_dir() and carpeta.stat().st_mtime < limite:
+                meta = _leer_meta(carpeta)
+                if meta and meta.get("confirmado") and (carpeta / "telefonos.pkl").exists():
+                    continue
                 shutil.rmtree(carpeta, ignore_errors=True)
         except OSError:
             pass
+
+
+def _marcar_guardada(carpeta: Path, codmes: int, tabla: pd.DataFrame) -> Dict[str, Any]:
+    """Deja la carpeta como carga guardada: con su período final y los nombres de archivo tal como quedan en la
+    tabla (así se ubica desde el historial). La tabla leída ya no hace falta."""
+    meta = _leer_meta(carpeta) or {}
+    archivos_db = sorted({str(a) for a in tabla.get("Archivo", pd.Series(dtype=object)).dropna()})
+    meta.update(confirmado=datetime.now(ZoneInfo("America/Lima")).isoformat(timespec="seconds"),
+                codmes=int(codmes), archivos_db=archivos_db)
+    (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    try:
+        (carpeta / "tabla.pkl").unlink()
+    except OSError:
+        pass
+    return meta
+
+
+def _archivos_de(meta: Dict[str, Any]) -> List[str]:
+    if meta.get("archivos_db"):
+        return list(meta["archivos_db"])
+    # Cargas guardadas antes del 05/12/2026: el nombre que quedó en la tabla es la unión de los archivos de Search
+    archivos = meta.get("archivos") or []
+    return [" + ".join(archivos)[:LARGO_MAXIMO]] if archivos else []
+
+
+def tokens_telefonos(usuario: str, es_admin: bool = False) -> Dict[Tuple[int, str], str]:
+    """(período, archivo) de "Datos ya cargados" -> token de la carga guardada más reciente que tiene teléfonos.
+    Un usuario solo ve sus cargas; un perfil global, todas (igual que las demás descargas)."""
+    if not CARPETA_RESULTADOS.exists():
+        return {}
+    mejores: Dict[Tuple[int, str], Tuple[str, str]] = {}
+    for carpeta in CARPETA_RESULTADOS.iterdir():
+        if not carpeta.is_dir() or not _TOKEN.match(carpeta.name) or not (carpeta / "telefonos.pkl").exists():
+            continue
+        meta = _leer_meta(carpeta)
+        if not meta or not meta.get("confirmado") or meta.get("codmes") is None:
+            continue
+        if meta.get("usuario") != usuario and not es_admin:
+            continue
+        for archivo in _archivos_de(meta):
+            clave = (int(meta["codmes"]), archivo)
+            if clave not in mejores or str(meta["confirmado"]) > mejores[clave][0]:
+                mejores[clave] = (str(meta["confirmado"]), carpeta.name)
+    return {clave: valor[1] for clave, valor in mejores.items()}
 
 
 def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
@@ -253,8 +313,7 @@ def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
         candidatos = search.candidatos_telefono(lectura)
         candidatos.to_pickle(carpeta / "telefonos.pkl")
         opciones = {}
-        for clave, opcion, meses in (("TODO", "TODO", 36), ("RECIENTES_36", "RECIENTES", 36),
-                                     ("RECIENTES_24", "RECIENTES", 24)):
+        for clave, opcion, meses in OPCIONES_TELEFONOS:
             r = search.exportar_telefonos(candidatos, opcion, meses, str(codmes)).resumen
             opciones[clave] = {"telefonos": r["exportados"], "dni": r["dni_con_telefono"]}
         descartados = int(candidatos["motivo"].notna().sum()) if len(candidatos) else 0
@@ -277,20 +336,43 @@ def _abrir(token: str, usuario: str, es_admin: bool = False) -> Tuple[Path, Dict
     return carpeta, meta
 
 
-def descarga(token: str, usuario: str, tipo: str, opcion: str = "TODO", meses: int = 36,
+def _nombre_base(meta: Dict[str, Any]) -> str:
+    """Primer archivo de la carga, sin extensión ni caracteres raros (para distinguir descargas del mismo mes)."""
+    archivos = meta.get("archivos") or []
+    if not archivos:
+        return ""
+    base = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(str(archivos[0])).stem).strip("_")[:40]
+    return f"_{base}" if base else ""
+
+
+def _pares_en_siscob(dnis) -> set:
+    """(DNI, teléfono) que ya están en SISCOB: lo de la asignación y lo ya cargado (p. ej. bases internas).
+    Orden de carga de Hardy: asignación → bases internas → Search; Search no repite lo anterior."""
+    from app.services import bases_internas_service as bi
+    return bi.pares_en_siscob(dnis)
+
+
+def descarga(token: str, usuario: str, tipo: str, opcion: str = "RECIENTES", meses: int = 36,
              excluir_ficticios: bool = True, es_admin: bool = False) -> Tuple[str, bytes]:
-    """Excel de teléfonos (formato de carga + descartes) o resumen compatible de una carga reciente."""
+    """Teléfonos (un solo archivo en formato de carga), descartes o resumen compatible de una carga."""
     carpeta, meta = _abrir(token, usuario, es_admin)
     codmes = int(meta["codmes"])
-    if tipo == "telefonos":
+    if tipo in ("telefonos", "descartes"):
         if not (carpeta / "telefonos.pkl").exists():
             raise ValueError("Esta carga es la salida del exe: no trae teléfonos.")
         candidatos = pd.read_pickle(carpeta / "telefonos.pkl")
-        r = search.exportar_telefonos(candidatos, opcion, int(meses), str(codmes),
+        ya_en_siscob = _pares_en_siscob(candidatos["dni"].dropna().unique()) if len(candidatos) else set()
+        if tipo == "descartes":
+            r = search.exportar_telefonos(candidatos, "TODO", 36, str(codmes), ya_cargados=ya_en_siscob,
+                                          excluir_ficticios=excluir_ficticios)
+            return (f"FONOS_SEARCH_DESCARTES_{codmes}{_nombre_base(meta)}.xlsx",
+                    search.a_excel({"Descartes": r.descartes}))
+        opcion = (opcion or "").upper()
+        r = search.exportar_telefonos(candidatos, opcion, int(meses), str(codmes), ya_cargados=ya_en_siscob,
                                       excluir_ficticios=excluir_ficticios)
-        sufijo = "TODO" if opcion.upper() == "TODO" else f"{opcion.upper()}_{int(meses)}M"
-        return (f"FONOS_SEARCH_{sufijo}_{codmes}.xlsx",
-                search.a_excel({"Carga": r.filas, "Descartes": r.descartes}))
+        sufijo = SUFIJOS_TELEFONOS.get((opcion, int(meses)), f"{opcion}_{int(meses)}M")
+        # Una sola hoja llamada "Hoja1": SISCOB no toma el archivo con otro nombre de hoja
+        return (f"FONOS_SEARCH_{sufijo}_{codmes}{_nombre_base(meta)}.xlsx", search.a_excel({"Hoja1": r.filas}))
     if tipo == "resumen":
         resumen = pd.read_pickle(carpeta / "resumen.pkl")
         return f"DATOS_COMPLEMENTARIOS_{codmes}.xlsx", search.a_excel({"Datos complementarios": resumen})
@@ -373,6 +455,7 @@ def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuar
     if lectura is not None:
         resultados = _guardar_resultados(lectura, tabla, usuario, codmes,
                                          [d["Archivo"] for d in detalle if d["Formato"] == "SEARCH"])
+        _marcar_guardada(CARPETA_RESULTADOS / resultados["Token"], codmes, tabla)
     return {"Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
             "Insertados": insertados, "Reemplazados": reemplazados,
             "CrucePorCartera": cruce, "Archivos": detalle, "Avisos": avisos, "Resultados": resultados}
@@ -514,8 +597,7 @@ def confirmar(token: str, usuario: str, codmes: Optional[int] = None, carteras: 
     if engine is None:
         from app.core.db_siscob import engine_siscob as engine
     insertados, reemplazados, cruce = _insertar(tabla, codmes, str(usuario)[:50], texto_carteras, engine)
-    meta.update(confirmado=datetime.now(ZoneInfo("America/Lima")).isoformat(timespec="seconds"), codmes=codmes)
-    (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    meta = _marcar_guardada(carpeta, codmes, tabla)
     return {"Token": token, "Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
             "Insertados": insertados, "Reemplazados": reemplazados, "CrucePorCartera": cruce,
             "Archivos": meta.get("detalle", []), "Avisos": meta.get("avisos", []),

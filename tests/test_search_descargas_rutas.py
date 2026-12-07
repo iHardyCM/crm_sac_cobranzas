@@ -71,3 +71,11 @@ def test_etiqueta_corrige_carteras_de_referencia():
                                 carteras_anterior="126,128,132", carteras=[126, 128, 133]), USUARIO))
     assert r == {"Filas": 19394}
     assert cambiar.call_args.args == (202612, "Busqueda_60496705.xlsx", "126,128,132", [126, 128, 133])
+
+
+def test_descarga_descartes_aparte():
+    with patch.object(rutas.complementarios, "descarga", return_value=("D.xlsx", b"x")) as descarga:
+        r = _correr(rutas.descargar_descartes("t" * 24, True, USUARIO))
+    assert r.headers["content-disposition"] == 'attachment; filename="D.xlsx"'
+    assert descarga.call_args.args == ("t" * 24, "12345678", "descartes", "TODO", 36, True, False)
+

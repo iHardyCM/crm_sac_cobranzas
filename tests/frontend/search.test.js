@@ -40,8 +40,8 @@ const PREVIA = {
         { IdCartera: 133, ClientesCartera: 33156, EnLaCarga: 11567, NuevosConDato: 11000 },
     ],
     YaTenianDato: 3000, SeReemplazanEnElPeriodo: 19394,
-    Telefonos: { TODO: { telefonos: 150000, dni: 18000 }, RECIENTES_36: { telefonos: 80000, dni: 17000 },
-                 RECIENTES_24: { telefonos: 50000, dni: 15000 } },
+    Telefonos: { RECIENTES_24: { telefonos: 50000, dni: 15000 }, RECIENTES_36: { telefonos: 80000, dni: 17000 },
+                 ANTIGUOS_36: { telefonos: 70000, dni: 9000 } },
     TelefonosDescartados: 3000, VenceEnHoras: 24,
 };
 
@@ -69,8 +69,15 @@ async function probar() {
             else if (url.endsWith("/aplicacion")) cuerpo = { en_curso: true };
             else if (url.endsWith("/cobertura")) cuerpo = { carteras: [{ IdCartera: 133, Clientes: 33156, ConDato: 14000, SinDato: 19156, UltimaBusqueda: 202612 }] };
             else if (url.endsWith("/etiqueta")) cuerpo = { Filas: 19394 };
-            else cuerpo = { carteras_detalle: CARTERAS, periodo_actual: 202612,
-                            cargas: [{ Codmes: 202612, Carteras: "126,128,132", Archivo: "Busqueda_60496705.xlsx", Dni: 19394, Usuario: "71333556" }] };
+            else if (url.endsWith("/bi/telefonos")) cuerpo = { Token: "b".repeat(24), DniBuscados: 40874, DniConTelefonoBI: 30000,
+                TelefonosBI: 120000, SegundosBI: 6.2, VenceEnHoras: 24,
+                Opciones: { TODO: { telefonos: 90000, dni: 28000, ya_en_siscob: 30000 }, RECIENTES_24: { telefonos: 40000, dni: 20000 },
+                            RECIENTES_36: { telefonos: 60000, dni: 24000 }, ANTIGUOS_36: { telefonos: 30000, dni: 15000 } } };
+            else cuerpo = { carteras_detalle: CARTERAS, periodo_actual: 202612, bi_configurado: true,
+                            cargas: [{ Codmes: 202612, Carteras: "126,128,132", Archivo: "Busqueda_60496705.xlsx", Dni: 19394, Usuario: "71333556",
+                                       TokenTelefonos: "h".repeat(24) },
+                                     { Codmes: 202612, Carteras: "117", Archivo: "ibk_202612primero_exc.xlsx", Dni: 4817, Usuario: "71333556",
+                                       TokenTelefonos: null }] };
             return { ok: true, json: async () => cuerpo };
         },
         mensajeErrorRespuesta: async () => "Error",
@@ -89,6 +96,9 @@ async function probar() {
     assert.match(e("cobertura").innerHTML, /14,000 · 42\.2%|14\.000 · 42\.2%/);
     // Historial con su período en texto y botón para corregir carteras
     assert.match(e("cargas").innerHTML, /dic 2026[\s\S]*126,128,132[\s\S]*Corregir carteras/);
+    // Teléfonos desde el historial: 24, 36 y más de 36 meses; sin token (exe o carga antigua) no hay botones
+    assert.match(e("cargas").innerHTML, /data-token="h{24}" data-opcion="RECIENTES" data-meses="24">24 meses[\s\S]*data-opcion="ANTIGUOS" data-meses="36">\+36 meses/);
+    assert.equal((e("cargas").innerHTML.match(/se-mini/g) || []).length, 3);
 
     // Archivo sin período en el nombre: se mantiene el mes en curso
     e("archivos").files = [{ name: "Busqueda_60496705.xlsx", size: 20 * 1048576 }];
@@ -105,7 +115,8 @@ async function probar() {
     assert.match(e("tiles").innerHTML, /En zona restringida[\s\S]*812/);
     assert.match(e("alertas").innerHTML, /se reemplazarán/);
     assert.equal(e("bloqueTelefonos").hidden, false);
-    assert.match(e("opcionesTelefonos").innerHTML, /Últimos 36 meses[\s\S]*80,000|Últimos 36 meses[\s\S]*80\.000/);
+    assert.match(e("opcionesTelefonos").innerHTML, /Últimos 24 meses[\s\S]*Últimos 36 meses[\s\S]*Más de 36 meses[\s\S]*descartados/);
+    assert.doesNotMatch(e("opcionesTelefonos").innerHTML, />Todo</);
     const rev = e("carterasRevision").innerHTML;
     assert.match(rev, /value="126" data-grupo-de="rev-0" checked/);
     assert.match(rev, /value="133" data-grupo-de="rev-0" checked/);
@@ -122,6 +133,16 @@ async function probar() {
     assert.match(e("resultadoResumen").textContent, /referencia 126,133/);
     await new Promise(r => setImmediate(r));
     assert.match(e("aplicacion").textContent, /Aplicando al generador/);
+    // Después de guardar, los teléfonos siguen descargables en "Carga guardada" con el mismo token
+    assert.equal(e("resultadoTelefonos").hidden, false);
+    assert.match(e("opcionesTelefonosResultado").innerHTML, /data-token="t{24}"[\s\S]*Últimos 24 meses/);
+    e("quitarFicticiosResultado").checked = false;
+    const botonTel = { dataset: { token: "t".repeat(24), opcion: "RECIENTES", meses: "24" }, disabled: false };
+    contexto.URL = { createObjectURL: () => "blob:x", revokeObjectURL() {} };
+    await e("opcionesTelefonosResultado").eventos.click[0]({ target: { closest: () => botonTel } });
+    const descargaTel = llamadas.find(l => l.url.includes("/telefonos.xlsx"));
+    assert.ok(descargaTel, "debe pedir el Excel de teléfonos");
+    assert.match(descargaTel.url, /t{24}\/telefonos\.xlsx\?opcion=RECIENTES&meses=24&excluir_ficticios=false/);
 
     // Corregir carteras de una carga (132 → 133)
     const editor = elemento("editor");
@@ -131,7 +152,34 @@ async function probar() {
     assert.deepEqual(JSON.parse(etiqueta.opciones.body), {
         codmes: 202612, archivo: "Busqueda_60496705.xlsx", carteras_anterior: "126,128,132", carteras: [126, 128, 133] });
 
+    // Descarga desde el historial, con su casilla de ficticios
+    const botonHist = { dataset: { token: "h".repeat(24), opcion: "ANTIGUOS", meses: "36" }, disabled: false };
+    e("quitarFicticiosHistorial").checked = true;
+    e("cargas").eventos.click[0]({ target: { closest: () => botonHist, dataset: {} } });
+    await new Promise(r => setImmediate(r));
+    assert.ok(llamadas.some(l => /h{24}\/telefonos\.xlsx\?opcion=ANTIGUOS&meses=36&excluir_ficticios=true/.test(l.url)));
+    // Descartes aparte
+    const botonDesc = { dataset: { token: "h".repeat(24), descartes: "1" }, disabled: false };
+    e("cargas").eventos.click[0]({ target: { closest: () => botonDesc, dataset: {} } });
+    await new Promise(r => setImmediate(r));
+    assert.ok(llamadas.some(l => /h{24}\/descartes\.xlsx\?excluir_ficticios=true/.test(l.url)));
+
+    // Teléfonos de bases internas: cartera agrupada, búsqueda y descarga (Todo, 24, 36, +36)
+    assert.match(e("biCartera").innerHTML, /<optgroup label="COMPARTAMOS VIGENTE">[\s\S]*value="133"/);
+    assert.equal(e("btnBuscarBI").disabled, false);
+    e("biCartera").value = "133";
+    await e("btnBuscarBI").eventos.click[0]();
+    const busquedaBI = llamadas.find(l => l.url.endsWith("/bi/telefonos"));
+    assert.deepEqual(JSON.parse(busquedaBI.opciones.body), { idcartera: 133 });
+    assert.equal(e("biResultado").hidden, false);
+    assert.match(e("biResumen").textContent, /30[,.]000 teléfonos ya estaban en SISCOB/);
+    assert.match(e("biOpciones").innerHTML, />Todo<[\s\S]*Últimos 24 meses[\s\S]*Últimos 36 meses[\s\S]*Más de 36 meses/);
+    const botonBI = { dataset: { biToken: "b".repeat(24), opcion: "TODO", meses: "36" }, disabled: false };
+    await e("biOpciones").eventos.click[0]({ target: { closest: () => botonBI } });
+    assert.ok(llamadas.some(l => /\/bi\/b{24}\/telefonos\.xlsx\?opcion=TODO&meses=36/.test(l.url)));
+
     assert.match(html, /Revisar archivos/);
+    assert.match(html, /quitarFicticiosHistorial/);
     assert.match(html, /Guardar y aplicar al generador/);
 }
 

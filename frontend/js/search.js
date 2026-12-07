@@ -1,6 +1,7 @@
 // Pantalla Search: cobertura por cartera, previa de la carga, confirmación y descargas.
 // Las reglas (lectura de Search, teléfonos, situación laboral) están en el backend; aquí solo se muestran.
 const SEARCH_API = `${location.protocol}//${location.hostname}:8000/search/complementarios`;
+const BI_API = `${location.protocol}//${location.hostname}:8000/search/bi`;
 const se = id => document.getElementById(id);
 const seEsc = valor => String(valor ?? "").replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -11,7 +12,8 @@ const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "set", "o
 const ORDEN_SITUACION = ["DEPENDIENTE", "DEPENDIENTE SIN APORTE RECIENTE", "CESADO", "PENSIONISTA", "INDEPENDIENTE", "SIN DATO"];
 const UMBRAL_SUGERIDA = 0.05;   // se marca la cartera si la carga trae al menos el 5 % de sus clientes
 
-const seEstado = { carteras: [], periodoActual: null, previa: null, archivos: [], reloj: null, sondeo: null };
+const seEstado = { carteras: [], periodoActual: null, previa: null, archivos: [], reloj: null, sondeo: null,
+                   biConfigurado: false };
 
 function periodoDeNombre(nombre) {
     const primero = String(nombre || "").matchAll(/(20\d{2})(0[1-9]|1[0-2])/g).next();
@@ -251,17 +253,7 @@ function sePintarPrevia(p) {
     se("avisos").querySelector("summary").textContent = `${avisos.length} aviso${avisos.length === 1 ? "" : "s"} de la lectura`;
     se("avisos").querySelector("ul").innerHTML = avisos.map(a => `<li>${seEsc(a)}</li>`).join("");
 
-    const telefonos = p.Telefonos;
-    se("bloqueTelefonos").hidden = !telefonos;
-    if (telefonos) {
-        const opciones = [["TODO", "Todo", "TODO", 36], ["RECIENTES_36", "Últimos 36 meses", "RECIENTES", 36],
-                          ["RECIENTES_24", "Últimos 24 meses", "RECIENTES", 24]];
-        se("opcionesTelefonos").innerHTML = opciones.map(([clave, titulo, opcion, meses]) => {
-            const o = telefonos[clave] || {};
-            return `<button type="button" class="se-opcion" data-opcion="${opcion}" data-meses="${meses}">
-                <span>${titulo}</span><b>${seNum(o.telefonos)}</b><small>teléfonos · ${seNum(o.dni)} DNI</small></button>`;
-        }).join("") + `<small class="se-ayuda">${seNum(p.TelefonosDescartados)} descartados (detalle en la hoja Descartes).</small>`;
-    }
+    sePintarTelefonos("bloqueTelefonos", "opcionesTelefonos", p.Token, p.Telefonos, p.TelefonosDescartados);
 
     const sugeridas = new Set((p.CrucePorCartera || [])
         .filter(f => f.ClientesCartera && f.EnLaCarga / f.ClientesCartera >= UMBRAL_SUGERIDA)
@@ -270,16 +262,48 @@ function sePintarPrevia(p) {
     se("revision").scrollIntoView?.({ behavior: "smooth", block: "start" });
 }
 
-async function seDescargarTelefonos(evento) {
-    const boton = evento.target.closest?.("[data-opcion]");
-    if (!boton || !seEstado.previa) return;
-    const params = new URLSearchParams({ opcion: boton.dataset.opcion, meses: boton.dataset.meses,
-                                         excluir_ficticios: String(se("quitarFicticios").checked) });
+// Teléfonos de Search (Hardy, 05/12/2026): tres descargas, cada una un solo archivo de carga listo para subir.
+// Se pintan en la revisión, en "Carga guardada" y en "Datos ya cargados" (las cargas guardadas los conservan).
+const OPCIONES_TELEFONOS = [
+    ["RECIENTES_24", "Últimos 24 meses", "24 meses", "RECIENTES", 24],
+    ["RECIENTES_36", "Últimos 36 meses", "36 meses", "RECIENTES", 36],
+    ["ANTIGUOS_36", "Más de 36 meses", "+36 meses", "ANTIGUOS", 36],
+];
+
+function sePintarTelefonos(idBloque, idOpciones, token, telefonos, descartados) {
+    se(idBloque).hidden = !telefonos;
+    if (!telefonos) { se(idOpciones).innerHTML = ""; return; }
+    se(idOpciones).innerHTML = OPCIONES_TELEFONOS.map(([clave, titulo, , opcion, meses]) => {
+        const o = telefonos[clave];
+        const detalle = o ? `<b>${seNum(o.telefonos)}</b><small>teléfonos · ${seNum(o.dni)} DNI</small>` : "<small>Descargar</small>";
+        return `<button type="button" class="se-opcion" data-token="${seEsc(token)}" data-opcion="${opcion}" data-meses="${meses}">
+            <span>${titulo}</span>${detalle}</button>`;
+    }).join("") + `<button type="button" class="se-enlace" data-token="${seEsc(token)}" data-descartes="1">`
+        + `${seNum(descartados)} descartados (archivo aparte)</button>`;
+}
+
+function seBotonesTelefonosFila(token) {
+    if (!token) return '<span class="se-ayuda" title="Carga anterior al 05/12 o salida del exe">—</span>';
+    return OPCIONES_TELEFONOS.map(([, titulo, corto, opcion, meses]) =>
+        `<button type="button" class="se-mini" title="${titulo}" data-token="${seEsc(token)}" data-opcion="${opcion}" data-meses="${meses}">${corto}</button>`).join("");
+}
+
+async function seDescargarTelefonosDe(boton, idFicticios) {
+    if (!boton?.dataset?.token) return;
+    const ficticios = String(se(idFicticios).checked);
+    const url = boton.dataset.descartes
+        ? `${SEARCH_API}/${encodeURIComponent(boton.dataset.token)}/descartes.xlsx?excluir_ficticios=${ficticios}`
+        : `${SEARCH_API}/${encodeURIComponent(boton.dataset.token)}/telefonos.xlsx?`
+          + new URLSearchParams({ opcion: boton.dataset.opcion, meses: boton.dataset.meses, excluir_ficticios: ficticios });
     boton.disabled = true;
     try {
-        await seDescargar(`${SEARCH_API}/${encodeURIComponent(seEstado.previa.Token)}/telefonos.xlsx?${params}`, "FONOS_SEARCH.xlsx");
+        await seDescargar(url, "FONOS_SEARCH.xlsx");
     } catch (error) { seError(error); }
     finally { boton.disabled = false; }
+}
+
+function seDescargadorTelefonos(idFicticios) {
+    return evento => seDescargarTelefonosDe(evento.target.closest?.("[data-token]"), idFicticios);
 }
 
 async function seDescargarResumen() {
@@ -313,6 +337,8 @@ async function seGuardar() {
         se("resultadoResumen").textContent = `${seNum(r.Dni)} DNI guardados · ${seNum(r.Insertados)} insertados · `
             + `${seNum(r.Reemplazados)} reemplazados · ${periodoTexto(r.Codmes)}`
             + (r.Carteras ? ` · referencia ${r.Carteras}` : "");
+        sePintarTelefonos("resultadoTelefonos", "opcionesTelefonosResultado", p.Token,
+                          r.Telefonos || p.Telefonos, p.TelefonosDescartados);
         seMensaje("");
         seSondearAplicacion();
         await seCargarLista();
@@ -343,6 +369,8 @@ async function seCargarLista() {
     const datos = await sePedir(SEARCH_API);
     seEstado.carteras = datos.carteras_detalle || (datos.carteras || []).map(id => ({ IdCartera: id, Nombre: "", Grupo: "CARTERAS" }));
     seEstado.periodoActual = String(datos.periodo_actual || periodoActualLocal());
+    seEstado.biConfigurado = !!datos.bi_configurado;
+    sePintarCarterasBI();
     if (!se("codmes").value) { se("codmes").value = seEstado.periodoActual; sePintarPeriodo(); }
     seEstado.cargas = datos.cargas || [];
     se("cargas").innerHTML = seEstado.cargas.length
@@ -350,8 +378,9 @@ async function seCargarLista() {
             <td>${seEsc(fila.Carteras || "—")}</td><td>${seEsc(fila.Archivo || "—")}</td>
             <td class="num">${seNum(fila.Dni)}</td><td>${seEsc(fila.Usuario)}</td>
             <td>${seEsc(String(fila.UltimaCarga || "—").replace("T", " ").slice(0, 16))}</td>
+            <td class="se-telefonos-fila">${seBotonesTelefonosFila(fila.TokenTelefonos)}</td>
             <td><button type="button" class="se-enlace" data-editar="${i}">Corregir carteras</button></td></tr>`).join("")
-        : '<tr><td colspan="7" class="se-vacio">Aún no hay datos complementarios cargados.</td></tr>';
+        : '<tr><td colspan="8" class="se-vacio">Aún no hay datos complementarios cargados.</td></tr>';
 }
 
 function seEditarCarteras(i) {
@@ -384,9 +413,63 @@ async function seGuardarCarteras(i, editor) {
 
 function seClicHistorial(evento) {
     const objetivo = evento.target;
+    const telefonos = objetivo?.closest?.("[data-token]");
+    if (telefonos) { seDescargarTelefonosDe(telefonos, "quitarFicticiosHistorial"); return; }
     if (objetivo?.dataset?.editar !== undefined) seEditarCarteras(Number(objetivo.dataset.editar));
     else if (objetivo?.dataset?.cancelarEditor !== undefined) objetivo.closest(".se-editor")?.remove();
     else if (objetivo?.dataset?.guardarEditor !== undefined) seGuardarCarteras(Number(objetivo.dataset.guardarEditor), objetivo.closest(".se-editor"));
+}
+
+// ---------------------------------------------------------------- teléfonos de bases internas
+const OPCIONES_BI = [["TODO", "Todo", "TODO", 36], ...OPCIONES_TELEFONOS.map(([c, t, , o, m]) => [c, t, o, m])];
+
+function sePintarCarterasBI() {
+    const actual = se("biCartera").value;
+    se("biCartera").innerHTML = '<option value="">Elige una cartera</option>'
+        + seGrupos(seEstado.carteras).map(([grupo, lista]) => `<optgroup label="${seEsc(grupo)}">`
+            + lista.map(c => `<option value="${c.IdCartera}">${c.IdCartera} ${seEsc(c.Nombre)}</option>`).join("")
+            + "</optgroup>").join("");
+    if (actual) se("biCartera").value = actual;
+    se("btnBuscarBI").disabled = !seEstado.biConfigurado;
+    se("biEstado").textContent = seEstado.biConfigurado ? ""
+        : "Falta conectar el CRM con la PC de bases internas (variables BI_DB_* en el .env del servidor).";
+}
+
+async function seBuscarBI() {
+    const idcartera = Number(se("biCartera").value);
+    if (!idcartera) { seMensaje("Elige la cartera para buscar en las bases internas.", true); return; }
+    se("btnBuscarBI").disabled = true;
+    se("biResultado").hidden = true;
+    se("biEstado").textContent = "Buscando en las bases internas…";
+    try {
+        const r = await sePedir(`${BI_API}/telefonos`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idcartera }) });
+        const todo = r.Opciones?.TODO || {};
+        se("biResumen").textContent = `${seNum(r.DniBuscados)} clientes activos · ${seNum(r.DniConTelefonoBI)} con teléfono en `
+            + `bases internas · ${seNum(todo.ya_en_siscob)} teléfonos ya estaban en SISCOB y no se repiten`;
+        se("biOpciones").innerHTML = OPCIONES_BI.map(([clave, titulo, opcion, meses]) => {
+            const o = r.Opciones?.[clave] || {};
+            return `<button type="button" class="se-opcion" data-bi-token="${seEsc(r.Token)}" data-opcion="${opcion}" data-meses="${meses}">
+                <span>${titulo}</span><b>${seNum(o.telefonos)}</b><small>teléfonos · ${seNum(o.dni)} DNI</small></button>`;
+        }).join("");
+        se("biResultado").hidden = false;
+        se("biEstado").textContent = `Búsqueda en ${seNum(r.SegundosBI)} s. Disponible por ${r.VenceEnHoras} horas.`;
+        seMensaje("");
+    } catch (error) {
+        se("biEstado").textContent = "";
+        seError(error);
+    } finally { se("btnBuscarBI").disabled = !seEstado.biConfigurado; }
+}
+
+async function seDescargarBI(evento) {
+    const boton = evento.target.closest?.("[data-bi-token]");
+    if (!boton) return;
+    const params = new URLSearchParams({ opcion: boton.dataset.opcion, meses: boton.dataset.meses });
+    boton.disabled = true;
+    try {
+        await seDescargar(`${BI_API}/${encodeURIComponent(boton.dataset.biToken)}/telefonos.xlsx?${params}`, "FONOS_BI.xlsx");
+    } catch (error) { seError(error); }
+    finally { boton.disabled = false; }
 }
 
 // ---------------------------------------------------------------- inicio
@@ -399,7 +482,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     zona.addEventListener("drop", e => seElegirArchivos(e.dataTransfer?.files));
     se("codmes").addEventListener("input", sePintarPeriodo);
     se("formRevisar").addEventListener("submit", seRevisar);
-    se("opcionesTelefonos").addEventListener("click", seDescargarTelefonos);
+    se("opcionesTelefonos").addEventListener("click", seDescargadorTelefonos("quitarFicticios"));
+    se("opcionesTelefonosResultado").addEventListener("click", seDescargadorTelefonos("quitarFicticiosResultado"));
     se("btnResumen").addEventListener("click", seDescargarResumen);
     se("btnCancelar").addEventListener("click", seCancelar);
     se("btnGuardar").addEventListener("click", seGuardar);
@@ -409,6 +493,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     se("btnCobertura").addEventListener("click", () => seCargarCobertura().catch(seError));
     se("btnRefrescar").addEventListener("click", () => seCargarLista().catch(seError));
     se("cargas").addEventListener("click", seClicHistorial);
+    se("btnBuscarBI").addEventListener("click", seBuscarBI);
+    se("biOpciones").addEventListener("click", seDescargarBI);
     try {
         await seCargarLista();
         await seCargarCobertura();

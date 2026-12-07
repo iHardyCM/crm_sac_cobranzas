@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
 
     <!-- CSS propio de la vista -->
-    <link rel="stylesheet" href="../css/score_telefonico.css?v=95d055fb8c">
+    <link rel="stylesheet" href="../css/score_telefonico.css?v=b20b5f185c">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
 </head>
 
@@ -34,6 +34,7 @@
         </div>
         <div id="estadoCartera" class="st-estado" aria-live="polite">—</div>
         <a id="lnkRendimiento" class="st-btn" href="score_rendimiento.html" title="Intentos y CEF por tramo, orden, horario y OSIPTEL de esta cartera">Rendimiento del score</a>
+        <button id="btnFueraBase" class="st-btn" type="button">Fuera de la base</button>
         <button id="btnFueraSac" class="st-btn hidden" type="button" title="Excel de los clientes de la cartera que ya no están en el SAC del día (pagaron, cancelaron o salieron): DNI, operación, capital, calificación, condición SISCOB…">Clientes fuera del SAC</button>
         <button id="btnActualizar" class="st-btn" type="button" title="Recalcula historial, score y datos del cliente de esta cartera">Actualizar cartera</button>
     </section>
@@ -228,6 +229,29 @@
     </div>
 </div>
 
+<!-- Resumen de clientes fuera de la base -->
+<div id="modalFueraBase" class="st-modal hidden" role="dialog" aria-modal="true" aria-labelledby="tituloFueraBase">
+    <div class="st-modal-card">
+        <header class="st-modal-head">
+            <h3 id="tituloFueraBase">Fuera de la base</h3>
+            <button class="st-close" type="button" data-cerrar="modalFueraBase" aria-label="Cerrar">×</button>
+        </header>
+        <div class="st-fuera-body">
+            <p id="fueraBaseEstado" role="status">Cargando resumen…</p>
+            <table class="st-tabla" id="tablaFueraBase">
+                <thead><tr><th>Motivo</th><th class="num">Clientes</th><th class="num">% activos</th></tr></thead>
+                <tbody id="fueraBaseFilas"></tbody>
+            </table>
+            <p id="fueraBaseAviso" class="st-fuera-aviso hidden"></p>
+            <p id="fueraBaseSearchNota" class="st-ayuda"></p>
+        </div>
+        <footer class="st-modal-foot">
+            <button id="btnDescargarFueraBaseExcel" class="st-btn" type="button" disabled>Descargar Excel</button>
+            <button id="btnDescargarFueraBaseSearch" class="st-btn primary" type="button" disabled>DNI para Search (.zip)</button>
+        </footer>
+    </div>
+</div>
+
 <!-- Modal: qué significa el score -->
 <div id="modalScore" class="st-modal hidden" role="dialog" aria-modal="true" aria-labelledby="tituloScore">
     <div class="st-modal-card st-modal-xl">
@@ -304,7 +328,7 @@
 <script src="../js/app_layout.js?v=a8c7dd03a3"></script>
 
 <!-- JS propio de la vista -->
-<script src="../js/score_telefonico.js?v=f658173375"></script>
+<script src="../js/score_telefonico.js?v=0872bdf27c"></script>
 
 </body>
 </html>

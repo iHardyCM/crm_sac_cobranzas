@@ -12,9 +12,11 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.core.auth_dependencies import requiere_clave_definitiva
+from app.core import db_bi
 from app.core.db_siscob import engine_siscob
 from app.core import permisos_vistas
 from app.core.permisos_vistas import exigir_vista
+from app.services import bases_internas_service as bi
 from app.services import datos_complementarios_import as complementarios
 from app.services import generador_bases_service as generador
 
@@ -97,9 +99,22 @@ async def listar_complementarios(usuario: Dict = Usuario):
             nombre = nombres.get(int(c), f"CARTERA {int(c)}")
             detalle.append({"IdCartera": int(c), "Nombre": nombre, "Entidad": entidades.get(int(c)),
                             "Grupo": complementarios.grupo_cartera(nombre, entidades.get(int(c)))})
-        return {"cargas": [dict(f) for f in cargas],
+        # Teléfonos que siguen descargables de cada carga guardada (solo las propias, salvo perfil global)
+        es_admin = permisos_vistas._tipo(usuario) in permisos_vistas.PERFILES_GLOBALES
+        tokens = complementarios.tokens_telefonos(str(usuario.get("dni") or ""), es_admin)
+        filas = []
+        for f in cargas:
+            fila = dict(f)
+            try:
+                clave = (int(fila.get("Codmes")), str(fila.get("Archivo") or ""))
+            except (TypeError, ValueError):
+                clave = None
+            fila["TokenTelefonos"] = tokens.get(clave) if clave else None
+            filas.append(fila)
+        return {"cargas": filas,
                 "carteras": [int(c) for c in carteras],
                 "carteras_detalle": detalle,
+                "bi_configurado": db_bi.configurado(),
                 "periodo_actual": complementarios.periodo_actual()}
 
     return await run_in_threadpool(consultar)
@@ -215,17 +230,24 @@ async def estado_aplicacion(usuario: Dict = Usuario):
 @router.get("/complementarios/{token}/telefonos.xlsx")
 async def descargar_telefonos(
     token: str,
-    opcion: str = Query("TODO", pattern="^(TODO|RECIENTES|ANTIGUOS)$"),
+    opcion: str = Query("RECIENTES", pattern="^(TODO|RECIENTES|ANTIGUOS)$"),
     meses: int = Query(36),
     excluir_ficticios: bool = Query(True),
     usuario: Dict = Usuario,
 ):
-    """Teléfonos de una carga cruda de Search en formato de carga (IDCLIENTE, TELEFONO, ORIGEN, TIPOCONTACTO,
-    PRIORIDAD) y hoja de descartes con su motivo."""
+    """Teléfonos de una carga cruda de Search: un solo archivo en formato de carga (IDCLIENTE, TELEFONO, ORIGEN,
+    TIPOCONTACTO, PRIORIDAD), listo para subir. Pantalla: últimos 24 meses, últimos 36 y más de 36."""
     exigir_vista(usuario, "search")
     if meses not in (24, 36):
         raise HTTPException(status_code=400, detail="La ventana es de 24 o 36 meses.")
     return await _descarga(token, usuario, "telefonos", opcion, meses, excluir_ficticios)
+
+
+@router.get("/complementarios/{token}/descartes.xlsx")
+async def descargar_descartes(token: str, excluir_ficticios: bool = Query(True), usuario: Dict = Usuario):
+    """Teléfonos descartados de la carga, con su motivo (aparte, para no mezclarlos con el archivo de carga)."""
+    exigir_vista(usuario, "search")
+    return await _descarga(token, usuario, "descartes", "TODO", 36, excluir_ficticios)
 
 
 @router.get("/complementarios/{token}/resumen.xlsx")
@@ -235,13 +257,58 @@ async def descargar_resumen(token: str, usuario: Dict = Usuario):
     return await _descarga(token, usuario, "resumen")
 
 
-async def _descarga(token: str, usuario: Dict, tipo: str, opcion: str = "TODO", meses: int = 36,
+async def _descarga(token: str, usuario: Dict, tipo: str, opcion: str = "RECIENTES", meses: int = 36,
                     excluir_ficticios: bool = True) -> Response:
     es_admin = permisos_vistas._tipo(usuario) in permisos_vistas.PERFILES_GLOBALES
     try:
         nombre, contenido = await run_in_threadpool(
             complementarios.descarga, token, str(usuario.get("dni") or ""), tipo, opcion, meses,
             excluir_ficticios, es_admin)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(content=contenido,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+# ---------------------------------------------------------------- teléfonos de bases internas (05/12/2026)
+class BusquedaBI(BaseModel):
+    idcartera: int
+
+
+def _es_admin(usuario: Dict) -> bool:
+    return permisos_vistas._tipo(usuario) in permisos_vistas.PERFILES_GLOBALES
+
+
+@router.post("/bi/telefonos")
+async def buscar_telefonos_bi(datos: BusquedaBI, usuario: Dict = Usuario):
+    """Busca en las bases internas los teléfonos de los clientes activos de la cartera (sin repetir los que ya
+    están en SISCOB) y devuelve cuántos hay por opción de descarga."""
+    exigir_vista(usuario, "search")
+    try:
+        return await run_in_threadpool(bi.buscar_cartera, datos.idcartera, str(usuario.get("dni") or ""))
+    except bi.BasesInternasNoDisponibles as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/bi/{token}/telefonos.xlsx")
+async def descargar_telefonos_bi(
+    token: str,
+    opcion: str = Query("TODO", pattern="^(TODO|RECIENTES|ANTIGUOS)$"),
+    meses: int = Query(36),
+    usuario: Dict = Usuario,
+):
+    """Teléfonos BI en formato de carga, una sola hoja "Hoja1": todo o por antigüedad del dato."""
+    exigir_vista(usuario, "search")
+    if meses not in (24, 36):
+        raise HTTPException(status_code=400, detail="La ventana es de 24 o 36 meses.")
+    try:
+        nombre, contenido = await run_in_threadpool(
+            bi.descarga, token, str(usuario.get("dni") or ""), opcion, meses, _es_admin(usuario))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

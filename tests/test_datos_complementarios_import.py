@@ -8,6 +8,12 @@ from app.services import datos_complementarios_import as imp
 from app.services.search_complementario import COLUMNAS_COMPATIBLES
 
 
+@pytest.fixture(autouse=True)
+def _sin_siscob(monkeypatch):
+    """Las descargas de teléfonos consultan SISCOB para no repetir lo ya cargado; aquí, nada cargado."""
+    monkeypatch.setattr(imp, "_pares_en_siscob", lambda dnis: set())
+
+
 def _xlsx(filas, columnas=None):
     df = pd.DataFrame(filas, columns=columnas or COLUMNAS_COMPATIBLES[:len(filas[0])])
     buf = io.BytesIO()
@@ -136,11 +142,27 @@ def test_importar_search_crudo_deja_descargas(tmp_path, monkeypatch):
     monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
     r = imp.importar([("Busqueda_123.xlsx", _search())], 202612, "HCRUZ", "126,133", engine=_Engine())
     res = r["Resultados"]
-    assert res and res["Telefonos"]["TODO"]["telefonos"] >= res["Telefonos"]["RECIENTES_36"]["telefonos"]
-    nombre, contenido = imp.descarga(res["Token"], "HCRUZ", "telefonos", "TODO", 36)
-    assert nombre == "FONOS_SEARCH_TODO_202612.xlsx"
-    carga = pd.read_excel(io.BytesIO(contenido), sheet_name="Carga", dtype=str)
-    assert list(carga.columns) == ["IDCLIENTE", "TELEFONO", "ORIGEN", "TIPOCONTACTO", "PRIORIDAD"]
+    t = res["Telefonos"]
+    assert set(t) == {"RECIENTES_24", "RECIENTES_36", "ANTIGUOS_36"}
+    assert t["RECIENTES_36"]["telefonos"] >= t["RECIENTES_24"]["telefonos"]
+    nombre, contenido = imp.descarga(res["Token"], "HCRUZ", "telefonos", "RECIENTES", 36)
+    assert nombre == "FONOS_SEARCH_36M_202612_Busqueda_123.xlsx"
+    libro = pd.read_excel(io.BytesIO(contenido), sheet_name=None, dtype=str)
+    assert list(libro) == ["Hoja1"]                               # una sola hoja "Hoja1": SISCOB no toma otra
+    assert list(libro["Hoja1"].columns) == ["IDCLIENTE", "TELEFONO", "ORIGEN", "TIPOCONTACTO", "PRIORIDAD"]
+    # Lo que ya está en SISCOB (asignación o bases internas) no se repite: va a descartes como YA_CARGADO
+    primero = libro["Hoja1"].iloc[0]
+    monkeypatch.setattr(imp, "_pares_en_siscob", lambda dnis: {(primero["IDCLIENTE"], primero["TELEFONO"])})
+    _, sin_repetir = imp.descarga(res["Token"], "HCRUZ", "telefonos", "RECIENTES", 36)
+    otra = pd.read_excel(io.BytesIO(sin_repetir), sheet_name="Hoja1", dtype=str)
+    assert len(otra) == len(libro["Hoja1"]) - 1
+    assert not ((otra["IDCLIENTE"] == primero["IDCLIENTE"]) & (otra["TELEFONO"] == primero["TELEFONO"])).any()
+    monkeypatch.setattr(imp, "_pares_en_siscob", lambda dnis: set())
+    nombre, _ = imp.descarga(res["Token"], "HCRUZ", "telefonos", "ANTIGUOS", 36)
+    assert nombre == "FONOS_SEARCH_MAS_36M_202612_Busqueda_123.xlsx"
+    nombre, contenido = imp.descarga(res["Token"], "HCRUZ", "descartes")
+    assert nombre == "FONOS_SEARCH_DESCARTES_202612_Busqueda_123.xlsx"
+    assert list(pd.read_excel(io.BytesIO(contenido), sheet_name=None)) == ["Descartes"]
     nombre, _ = imp.descarga(res["Token"], "HCRUZ", "resumen")
     assert nombre == "DATOS_COMPLEMENTARIOS_202612.xlsx"
     with pytest.raises(FileNotFoundError):        # otro usuario no ve la carga
@@ -235,7 +257,8 @@ def test_previa_no_guarda_y_confirmar_guarda_una_vez(tmp_path, monkeypatch):
     assert p["CrucePorCartera"][0]["NuevosConDato"] == 1
     assert p["YaTenianDato"] == 1 and p["SeReemplazanEnElPeriodo"] == 1
     assert p["Calidad"]["Dni"] >= 2 and p["Calidad"]["EnZonaRestringida"] >= 1     # el DNI de PIURA
-    assert p["Telefonos"]["TODO"]["telefonos"] > 0
+    assert p["Telefonos"]["RECIENTES_36"]["telefonos"] > 0
+    assert imp.tokens_telefonos("HCRUZ") == {}                                    # sin guardar no va al historial
     r = imp.confirmar(p["Token"], "HCRUZ", 202612, "126,133", engine=eng)
     assert r["Codmes"] == 202612 and r["Carteras"] == "126,133"
     assert any("INSERT INTO score.DatoComplementarioImportado" in s for s in eng.log)
@@ -263,3 +286,38 @@ def test_grupo_cartera():
     assert imp.grupo_cartera("COMPARTAMOS GRUPAL CASTIGO", "COMPARTAMOS") == "COMPARTAMOS CASTIGO"
     assert imp.grupo_cartera("SIP (FINANCIERA OH)", None) == "SIP"
     assert imp.grupo_cartera("INTERBANK", "INTERBANK") == "INTERBANK"
+
+
+def test_cargas_guardadas_conservan_telefonos_para_el_historial(tmp_path, monkeypatch):
+    """Hardy (05/12/2026): los teléfonos se descargan también después, desde "Datos ya cargados"."""
+    import os
+    monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
+    eng = _EnginePrevia()
+    guardada = imp.previa([("Busqueda_1.xlsx", _search())], "HCRUZ", 202612, engine=eng)["Token"]
+    imp.confirmar(guardada, "HCRUZ", 202612, "133", engine=eng)
+    sin_guardar = imp.previa([("Busqueda_2.xlsx", _search())], "HCRUZ", 202612, engine=eng)["Token"]
+    assert not (tmp_path / guardada / "tabla.pkl").exists()                       # ya no hace falta
+    # El historial ubica la carga por período y el nombre de archivo que quedó en la tabla
+    assert imp.tokens_telefonos("HCRUZ") == {(202612, "Busqueda_1.xlsx"): guardada}
+    assert imp.tokens_telefonos("OTRO") == {}
+    assert imp.tokens_telefonos("OTRO", es_admin=True) == {(202612, "Busqueda_1.xlsx"): guardada}
+    # Pasadas 24 horas, solo se borra la previa que no se guardó
+    viejo = 1_000_000_000
+    for token in (guardada, sin_guardar):
+        os.utime(tmp_path / token, (viejo, viejo))
+    imp._limpiar_resultados(ahora=viejo + 25 * 3600)
+    assert (tmp_path / guardada).exists() and not (tmp_path / sin_guardar).exists()
+    imp.descarga(guardada, "HCRUZ", "telefonos", "RECIENTES", 24)
+
+
+def test_carga_guardada_antes_del_cambio_se_ubica_por_sus_archivos(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
+    carpeta = tmp_path / ("a" * 24)
+    carpeta.mkdir()
+    (carpeta / "telefonos.pkl").write_bytes(b"x")
+    (carpeta / "meta.json").write_text(json.dumps({
+        "usuario": "HCRUZ", "codmes": 202612, "archivos": ["Busqueda_1.xlsx", "Busqueda_2.xlsx"],
+        "confirmado": "2026-12-05T18:28:00-05:00"}), encoding="utf-8")
+    assert imp.tokens_telefonos("HCRUZ") == {(202612, "Busqueda_1.xlsx + Busqueda_2.xlsx"): "a" * 24}
+

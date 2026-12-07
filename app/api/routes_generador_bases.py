@@ -18,6 +18,8 @@ from starlette.concurrency import run_in_threadpool
 from app.core import autorizacion_carteras as autorizacion
 from app.core.auth_dependencies import requiere_clave_definitiva
 from app.services import generador_bases_service as servicio
+from app.services import generador_fuera_base as fuera_base_servicio
+from app.services import datos_complementarios_import as complementarios
 from app.services import generador_rendimiento_service as rendimiento_servicio
 from app.services import generador_sac_service as sac_servicio
 from app.services.generador_bases_reglas import RecetaInvalida
@@ -28,6 +30,7 @@ logger = logging.getLogger(__name__)
 Usuario = Depends(requiere_clave_definitiva)
 MENSAJE_ERROR_TECNICO = "No se pudo completar la operación del generador de bases. Intenta nuevamente."
 MENSAJE_SIN_MODULO = "Tu perfil no tiene acceso al generador de bases."
+TIPO_EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _exigir_modulo(usuario: Dict) -> None:
@@ -54,6 +57,11 @@ async def _exigir_cartera(usuario: Dict, idcartera: int) -> None:
 
 def _error(contexto: str, usuario: Dict) -> HTTPException:
     logger.exception("Error en generador de bases (%s) usuario=%s", contexto, usuario.get("dni"))
+    return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=MENSAJE_ERROR_TECNICO)
+
+
+def _error_fuera_base(contexto: str) -> HTTPException:
+    logger.exception("Error en clientes fuera de la base (%s)", contexto)
     return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=MENSAJE_ERROR_TECNICO)
 
 
@@ -161,6 +169,46 @@ async def fuera_del_sac(idcartera: int = Query(..., gt=0), usuario: Dict = Usuar
         raise _error("clientes fuera del SAC", usuario)
     return Response(content=contenido,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@router.get("/{idcartera}/fuera-base")
+async def resumen_fuera_base(idcartera: int, usuario: Dict = Usuario):
+    await _exigir_cartera(usuario, idcartera)
+    try:
+        df, total, _ = await run_in_threadpool(fuera_base_servicio.datos, idcartera)
+        return {"total_activos": total, "fuera": len(df),
+                "dni_search": len(fuera_base_servicio._dni_search(df)),
+                "resumen": fuera_base_servicio.resumen(df, total).to_dict(orient="records")}
+    except Exception:
+        raise _error_fuera_base("resumen")
+
+
+@router.get("/{idcartera}/fuera-base.xlsx")
+async def excel_fuera_base(idcartera: int, usuario: Dict = Usuario):
+    await _exigir_cartera(usuario, idcartera)
+    try:
+        nombre, contenido = await run_in_threadpool(fuera_base_servicio.excel, idcartera)
+    except Exception:
+        raise _error_fuera_base("Excel")
+    return Response(content=contenido, media_type=TIPO_EXCEL,
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@router.get("/{idcartera}/fuera-base-search.zip")
+async def zip_fuera_base_search(idcartera: int, usuario: Dict = Usuario):
+    await _exigir_cartera(usuario, idcartera)
+    try:
+        dnis = await run_in_threadpool(fuera_base_servicio.dni_para_search, idcartera)
+        if not dnis:
+            raise HTTPException(status_code=400, detail="No hay DNI de esta cartera para buscar en Search.")
+        carteras = await run_in_threadpool(servicio.carteras_reales, idcartera)
+        nombre, contenido = complementarios.zip_dni_para_search(dnis, carteras)
+    except HTTPException:
+        raise
+    except Exception:
+        raise _error_fuera_base("DNI para Search")
+    return Response(content=contenido, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
 
 

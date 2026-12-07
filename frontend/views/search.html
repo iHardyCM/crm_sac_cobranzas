@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/search.css?v=377d463d70">
+    <link rel="stylesheet" href="../css/search.css?v=2ca02e84bd">
 </head>
 <body>
 <main class="se-page">
@@ -39,6 +39,28 @@
             </table>
         </div>
         <p class="se-ayuda">Marca las carteras y descarga un .zip con archivos .txt de hasta 20 mil DNI, listos para Search.</p>
+    </section>
+
+    <!-- Teléfonos de bases internas (orden de carga: asignación → bases internas → Search) -->
+    <section class="se-card">
+        <div class="se-encabezado">
+            <div>
+                <h2>Teléfonos de bases internas</h2>
+                <p>Busca los clientes activos de la cartera en las bases internas (PC 192.168.9.227). No repite los teléfonos que ya están en SISCOB.</p>
+            </div>
+        </div>
+        <div class="se-fila">
+            <label class="se-campo">Cartera
+                <select id="biCartera"></select>
+            </label>
+            <button id="btnBuscarBI" type="button">Buscar en bases internas</button>
+        </div>
+        <p id="biEstado" class="se-ayuda"></p>
+        <div id="biResultado" class="se-bloque" hidden>
+            <p id="biResumen" class="se-resumen"></p>
+            <div id="biOpciones" class="se-opciones"></div>
+            <p class="se-ayuda">Cada botón baja un solo archivo (hoja "Hoja1") listo para subir a SISCOB. Súbelo antes que el de Search: así Search tampoco los repite.</p>
+        </div>
     </section>
 
     <!-- 2. Subir -->
@@ -93,7 +115,7 @@
 
         <div id="bloqueTelefonos" class="se-bloque" hidden>
             <h3>Teléfonos para cargar en SISCOB</h3>
-            <p class="se-ayuda">Formato de carga (IDCLIENTE, TELEFONO, ORIGEN, TIPOCONTACTO, PRIORIDAD) y hoja de descartes. Disponible por 24 horas, aunque no guardes.</p>
+            <p class="se-ayuda">Cada botón baja un solo archivo en formato de carga (IDCLIENTE, TELEFONO, ORIGEN, TIPOCONTACTO, PRIORIDAD), listo para subir. Si guardas la carga, quedan también en "Datos ya cargados".</p>
             <div id="opcionesTelefonos" class="se-opciones"></div>
             <label class="se-check"><input id="quitarFicticios" type="checkbox" checked> Quitar números ficticios</label>
         </div>
@@ -117,19 +139,27 @@
         <h2>Carga guardada</h2>
         <p id="resultadoResumen" class="se-resumen"></p>
         <p id="aplicacion" class="se-nota"></p>
+        <div id="resultadoTelefonos" class="se-bloque" hidden>
+            <h3>Teléfonos para cargar en SISCOB</h3>
+            <p class="se-ayuda">Los mismos de la revisión. También quedan en "Datos ya cargados".</p>
+            <div id="opcionesTelefonosResultado" class="se-opciones"></div>
+            <label class="se-check"><input id="quitarFicticiosResultado" type="checkbox" checked> Quitar números ficticios</label>
+        </div>
     </section>
 
     <!-- 5. Historial -->
     <section class="se-card">
-        <div class="se-encabezado"><h2>Datos ya cargados</h2><button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button></div>
+        <div class="se-encabezado"><h2>Datos ya cargados</h2>
+            <div class="se-acciones"><label class="se-check"><input id="quitarFicticiosHistorial" type="checkbox" checked> Quitar números ficticios</label>
+            <button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button></div></div>
         <div class="se-tabla-scroll"><table>
-            <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th class="num">DNI</th><th>Usuario</th><th>Última carga</th><th></th></tr></thead>
-            <tbody id="cargas"><tr><td colspan="7" class="se-vacio">Cargando…</td></tr></tbody>
+            <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th class="num">DNI</th><th>Usuario</th><th>Última carga</th><th>Teléfonos</th><th></th></tr></thead>
+            <tbody id="cargas"><tr><td colspan="8" class="se-vacio">Cargando…</td></tr></tbody>
         </table></div>
     </section>
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=a8c7dd03a3"></script>
-<script src="../js/search.js?v=b4dbfaaa20"></script>
+<script src="../js/search.js?v=38dc9412dc"></script>
 </body>
 </html>

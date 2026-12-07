@@ -352,6 +352,55 @@ async function descargarFueraSac() {
     }
 }
 
+// ------------------------------------------------------------------ clientes fuera de la base
+async function abrirFueraBase() {
+    const id = estado.idcartera;
+    if (!id) return;
+    abrirModal("modalFueraBase");
+    $("fueraBaseEstado").textContent = "Cargando resumen…";
+    $("fueraBaseFilas").replaceChildren();
+    $("fueraBaseAviso").classList.add("hidden");
+    $("fueraBaseSearchNota").textContent = "";
+    $("btnDescargarFueraBaseExcel").disabled = true;
+    $("btnDescargarFueraBaseSearch").disabled = true;
+    try {
+        const resultado = await pedir(`${API}/${encodeURIComponent(id)}/fuera-base`);
+        if (id !== estado.idcartera || $("modalFueraBase").classList.contains("hidden")) return;
+        $("fueraBaseEstado").textContent = `${num(resultado.fuera)} de ${num(resultado.total_activos)} clientes activos fuera de la base`;
+        $("fueraBaseFilas").innerHTML = (resultado.resumen || []).map(f =>
+            `<tr><td>${esc(f.Motivo)}</td><td class="num">${num(f.Clientes)}</td><td class="num">${num(f.Porcentaje, 1)}%</td></tr>`
+        ).join("");
+        const sinScore = (resultado.resumen || []).find(f => f.Motivo === "Sin score")?.Clientes || 0;
+        if (sinScore > 0) {
+            $("fueraBaseAviso").textContent = `Hay ${num(sinScore)} ${sinScore === 1 ? "cliente nuevo" : "clientes nuevos"} sin score: actualiza la cartera.`;
+            $("fueraBaseAviso").classList.remove("hidden");
+        }
+        $("btnDescargarFueraBaseExcel").disabled = false;
+        $("btnDescargarFueraBaseSearch").disabled = !resultado.dni_search;
+        $("fueraBaseSearchNota").textContent = resultado.dni_search
+            ? `${num(resultado.dni_search)} DNI para buscar teléfonos en Search.`
+            : "No hay DNI con motivos aptos para Search: sin celular, lista negra o descartados.";
+    } catch (error) {
+        if (id === estado.idcartera) $("fueraBaseEstado").textContent = error.message || "No se pudo cargar el resumen.";
+    }
+}
+
+async function descargarFueraBase(formato) {
+    const id = estado.idcartera;
+    if (!id) return;
+    const boton = formato === "xlsx" ? $("btnDescargarFueraBaseExcel") : $("btnDescargarFueraBaseSearch");
+    boton.disabled = true;
+    try {
+        const ruta = formato === "xlsx" ? "fuera-base.xlsx" : "fuera-base-search.zip";
+        await descargarArchivoConSesion(`${API}/${encodeURIComponent(id)}/${ruta}`,
+            `Fuera_base_${id}.${formato}`);
+    } catch (error) {
+        manejarError(error);
+    } finally {
+        if (id === estado.idcartera) boton.disabled = false;
+    }
+}
+
 // ------------------------------------------------------------------ bases usuales (25/11/2026, Hardy)
 // Botones que cargan los filtros de las bases de todos los días. Después se puede seguir filtrando como siempre.
 // "solo": quedan marcados únicamente esos valores. "quitar": se desmarcan esos valores.
@@ -1393,6 +1442,7 @@ async function cargarCarteras() {
         renderSelectorCartera();
         $("estadoCartera").textContent = "No tienes carteras con tabla de trabajo armada.";
         $("btnActualizar").disabled = true;
+        $("btnFueraBase").disabled = true;
         return;
     }
     const guardada = Number(localStorage.getItem("gb_idcartera"));
@@ -1418,6 +1468,7 @@ function renderEstadoCartera() {
 }
 
 async function elegirCartera(idcartera) {
+    cerrarModal("modalFueraBase");
     estado.idcartera = idcartera;
     localStorage.setItem("gb_idcartera", String(idcartera));
     estado.desmarcados.clear();
@@ -1809,6 +1860,9 @@ function enlazarEventos() {
     $("selFormatoArchivo").addEventListener("change", ayudaFormato);
     $("btnProponerNombre").addEventListener("click", proponerNombre);
     $("btnFueraSac").addEventListener("click", descargarFueraSac);
+    $("btnFueraBase").addEventListener("click", abrirFueraBase);
+    $("btnDescargarFueraBaseExcel").addEventListener("click", () => descargarFueraBase("xlsx"));
+    $("btnDescargarFueraBaseSearch").addEventListener("click", () => descargarFueraBase("zip"));
     $("plantillas").innerHTML = `<span class="st-plantillas-titulo">Bases usuales</span>` + PLANTILLAS.map((p, i) =>
         (i > 0 && p.grupo && p.grupo !== PLANTILLAS[i - 1].grupo ? `<span class="st-plantillas-sep" aria-hidden="true"></span><span class="st-plantillas-titulo">${esc(p.grupo)}</span>` : "")
         + `<button type="button" class="st-plantilla" data-plantilla="${p.id}" title="${esc(p.ayuda)}" aria-pressed="false">${esc(p.nombre)}</button>`).join("")
