@@ -271,7 +271,7 @@ def obtener_matriz_compromisos_corporativo(
                     END AS monto_caido,
 
                     CASE
-                        WHEN C.PAGADO = 'SI' THEN 'CUMPLIDA'
+                        WHEN UPPER(LTRIM(RTRIM(C.PAGADO))) IN ('SI', 'S') THEN 'CUMPLIDA'   -- SISCOB trae SI y S (09/12/2026)
                         WHEN CAST(C.FECHACOMPROMISO AS DATE) = CAST(GETDATE() AS DATE) THEN 'HOY'
                         WHEN CAST(C.FECHACOMPROMISO AS DATE) < CAST(GETDATE() AS DATE) THEN 'CAIDA'
                         ELSE 'VIGENTE'
