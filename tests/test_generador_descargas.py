@@ -306,3 +306,15 @@ def test_alternos_sms_e_ivr_con_contacto():
     _, filas, hoja = _leer(d.libro_alterno(ivr, d.COLUMNAS_IVR, "BASE"))
     assert filas[0][:2] == ["documento", "telefono"] and hoja["B2"].number_format == "@"
     assert d.admite_operaciones("SMS", 112) and not d.admite_operaciones("SMS", 133)
+
+
+def test_operacion_mibanco_float_sale_como_texto_entero():
+    # COD_PRE es FLOAT en ACT_MIBANCO_CASTIGO (09/12/2026): sin «.0» ni notación científica
+    assert d.texto_operacion(113004414566000.0) == "113004414566000"
+    assert d.texto_operacion(105661612.0) == "105661612"
+    assert d.texto_operacion(Decimal("33002228824000")) == "33002228824000"
+    assert d.texto_operacion("000123") == "000123"
+    assert d.texto_operacion(None) == ""
+    filas = [{"NRO_DOC": "07467132", "COD_PRE": 102002627545000.0, "SAL_PRE": "1000", "IMP_TOT_DEU": "900",
+              "PRIORIDAD_CAST_COBEX": "1", "MAX_MOR_CLI": "200", "DIA_MOR": "200"}]
+    assert d.agrupar_mibanco(filas)["7467132"]["detalle"][0]["operacion"] == "102002627545000"

@@ -98,6 +98,18 @@ def campanias_prestamo_mibanco(fila: Dict[str, Any], mora: str = "MAX_MOR_CLI") 
     }
 
 
+def texto_operacion(valor: Any) -> str:
+    """Número de operación como texto. COD_PRE de MiBanco es FLOAT (09/12/2026): 113004414566000.0 debe salir
+    «113004414566000», sin «.0» ni notación científica. Un texto se deja tal cual (conserva ceros a la izquierda)."""
+    if valor is None:
+        return ""
+    if isinstance(valor, float):
+        return str(int(valor)) if valor.is_integer() else repr(valor)
+    if isinstance(valor, Decimal):
+        return format(valor.to_integral_value(), "f") if valor == valor.to_integral_value() else format(valor, "f")
+    return str(valor).strip()
+
+
 def agrupar_mibanco(filas: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Suma por cliente (clave_documento de NRO_DOC). Un monto queda vacío si ninguna operación lo trae."""
     salida: Dict[str, Dict[str, Any]] = {}
@@ -110,7 +122,7 @@ def agrupar_mibanco(filas: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         montos = campanias_prestamo_mibanco(fila, "MAX_MOR_CLI")       # vista cliente
         por_operacion = campanias_prestamo_mibanco(fila, "DIA_MOR")     # vista operación
         deuda = _decimal(fila.get("IMP_TOT_DEU"))
-        cli["detalle"].append({"operacion": str(fila.get("COD_PRE") if fila.get("COD_PRE") is not None else "").strip(),
+        cli["detalle"].append({"operacion": texto_operacion(fila.get("COD_PRE")),
                                "capital": por_operacion["capital"], "deuda": deuda,
                                "campania": por_operacion["siscob"], "alterna": por_operacion["real"]})
         for campo, valor in (("capital", montos["capital"]), ("deuda", deuda),
