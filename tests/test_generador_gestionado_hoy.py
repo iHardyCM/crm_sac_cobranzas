@@ -1,4 +1,4 @@
-"""Condición «Gestionado hoy» del generador (08/12/2026, Hardy): cualquier gestión del asesor hoy, de cualquier tipo."""
+"""Generador (08-09/12/2026, Hardy): condición «Gestionado hoy» y campo PDP caída (mes + históricas)."""
 from datetime import date
 
 from app.services import generador_bases_reglas as r
@@ -25,3 +25,8 @@ def test_quitar_gestionados_hoy_es_un_paso_por_cliente():
     c = r.construir_consulta(133, {"condiciones": {"GESTIONADO_HOY": "QUITAR"}}, {}, hoy=date(2026, 12, 8))
     assert "Sin gestionado hoy" in [p[0] for p in c.pasos]
     assert r.condiciones_usadas(c) == ["GESTIONADO_HOY"]
+
+
+def test_pdp_caida_mes_mas_historica_es_un_campo_de_la_vista():
+    # Fase 24 (09/12/2026): la unión de PDP caídas del mes e históricas necesita su propia columna
+    assert "PdpCaida" in r.COLUMNAS_VISTA

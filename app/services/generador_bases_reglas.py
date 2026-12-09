@@ -33,6 +33,8 @@ COLUMNAS_VISTA = frozenset({
     "EstadoPdpAnterior", "PdpAnteriorMes", "SeguimientoMes",
     # fase 17 · SAC del día (Compartamos vigente)
     "CapitalSac", "RangoCapitalSac", "EnSac",
+    # fase 24 · PDP caída del mes o histórica en un solo campo (09/12/2026)
+    "PdpCaida",
 })
 # Columnas BIT de la vista (filtro SI/NO)
 COLUMNAS_BIT = frozenset({"Descartado", "EsEmpresa", "ContactoDirectoMes", "Cobertura"})

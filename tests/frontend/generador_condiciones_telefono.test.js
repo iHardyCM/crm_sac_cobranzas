@@ -53,3 +53,12 @@ const hist = ver(`PLANTILLAS.find(p => p.id === "SEG_CAIDO_HIST")`);
 assert.deepEqual(seg.filtros.filter(f => f.campo !== "SEGUIMIENTO_MES").map(f => f.campo),
                  hist.filtros.filter(f => f.campo !== "SEGUIMIENTO_MES").map(f => f.campo));
 console.log("Condiciones de teléfono y bases usuales: OK");
+
+// PDP caídas (mes + históricas) = unión exacta, con el campo PDP_CAIDA de la fase 24
+const pdp = ver(`PLANTILLAS.find(p => p.id === "PDP_CAIDA_TODAS")`);
+assert.ok(pdp);
+assert.deepEqual(pdp.filtros.find(f => f.campo === "PDP_CAIDA").solo, ["DEL MES", "HISTÓRICA"]);
+assert.equal(pdp.filtros.some(f => f.campo === "ESTADO_PDP" || f.campo === "PDP_ANTERIOR"), false);
+const pdpHist = ver(`PLANTILLAS.find(p => p.id === "PDP_CAIDA_HIST")`);
+assert.deepEqual(pdp.filtros.slice(1).map(f => f.campo), pdpHist.filtros.slice(2).map(f => f.campo));
+console.log("PDP caídas (mes + hist.): OK");

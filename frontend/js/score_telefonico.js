@@ -484,6 +484,17 @@ const PLANTILLAS = [
             QUITAR_CONDICION, QUITAR_SEGUIMIENTO, EN_SAC,
         ],
     },
+    // Mes + históricas juntas (09/12/2026, Hardy): unión exacta de las dos anteriores. Usa el campo PDP_CAIDA
+    // (score_telefonico_fase24_pdp_caida.sql), porque los filtros solo se combinan con «y».
+    {
+        id: "PDP_CAIDA_TODAS", nombre: "PDP caídas (mes + hist.)",
+        ayuda: "Clientes cuya última PDP de este mes venció sin pagar, más los que no tienen PDP este mes y su última PDP de los 6 meses anteriores venció sin pagar (junta «PDP caídas del mes» y «PDP caídas históricas»), por los teléfonos que fueron contacto en 6 meses.",
+        filtros: [
+            { campo: "PDP_CAIDA", solo: ["DEL MES", "HISTÓRICA"] },
+            { campo: "MG_TEL_6M", solo: CEF_TELEFONO },
+            QUITAR_CONDICION, QUITAR_SEGUIMIENTO, EN_SAC,
+        ],
+    },
     {
         id: "SEG_CAIDO_MES", nombre: "Seg. caídos del mes",
         ayuda: "Clientes con un seguimiento de este mes que pasó su plazo sin PDP ni pago, por los teléfonos que fueron contacto en 6 meses.",

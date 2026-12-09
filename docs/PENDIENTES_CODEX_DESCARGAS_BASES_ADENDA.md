@@ -103,6 +103,15 @@ Salidas en `tools/salidas/resultados_diagnostico_*.txt` (fuera de git).
 
 **D11 (nueva):** en MiBanco, ¿los clientes con campaña Preferia o Sumaq cargada en `score.SegmentoCliente` usan ese monto en vez de la regla de SISCOB? ¿Y qué significa el valor guardado: un porcentaje o un monto?
 
+### 5.4 Respuestas de Hardy (09/12/2026)
+- **D1 (cerrada):** las columnas opcionales del SMS **no se suben a MOWA**: sirven para armar el texto del mensaje (campaña, deuda, operación, nombre…, según el criterio del supervisor). Por eso van con su nombre real.
+- **D2 (cerrada):** IVR/TTS: cabeceras principales `documento|telefono|var[x]`. Las variables deben ir con su **cabecera original** (capital, campaña…), porque el supervisor decide qué lanza. Es lo que sale hoy.
+- **D3 (cerrada):** CAPITAL y CAMPAÑA en dos columnas. El rango de campaña no es necesario (hoy se mantiene; se puede quitar).
+- **D7 (cerrada):** se mantiene el criterio del generador: la descarga sale con las filas de la base (por teléfono o un teléfono por cliente, según se generó). Solo «SMS con operaciones» abre una fila por operación.
+- **D8 (cerrada):** MOWA acepta el DNI como texto.
+- **D9 (abierta):** el resultado del diagnóstico está en `tools/salidas/resultados_diagnostico_nombre_cliente_g1.txt` (resumen arriba). Falta que Hardy confirme el orden de las palabras en `NombreCliente` (apellidos primero o nombres primero).
+- **D10 (aclarada):** no se refiere a la cantidad de operaciones (eso lo filtra el generador), sino a la columna `nro_operacion`, que solo sale en «SMS con operaciones». Se mantiene.
+
 ---
 
 ## Notas de Codex
