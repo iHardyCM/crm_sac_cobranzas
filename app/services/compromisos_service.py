@@ -7,7 +7,8 @@ from datetime import datetime
 def calcular_estado(fecha, pagado, fecha_pago):
     hoy = datetime.now().date()
 
-    if pagado == "SI":
+    # PAGADO en SISCOB trae SI, NO, S y N (14/11/2026): pagado = SI o S (08/12/2026)
+    if str(pagado or "").strip().upper() in ("SI", "S"):
         return "Cumplida"
     elif fecha == hoy:
         return "Hoy"

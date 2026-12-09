@@ -1974,7 +1974,7 @@ def consultar_pdp(dni: Optional[str], operaciones: List[str]) -> Dict[str, Any]:
     for row in rows:
         fecha = a_fecha(row.get("fecha_compromiso"))
         pagado = (texto(row.get("pagado")) or "").upper()
-        if pagado == "SI":
+        if pagado in ("SI", "S"):   # SISCOB trae SI, NO, S y N (08/12/2026)
             estado = "CUMPLIDA"
         elif fecha == date.today():
             estado = "HOY"

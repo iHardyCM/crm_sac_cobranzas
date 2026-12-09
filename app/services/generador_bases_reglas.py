@@ -54,6 +54,13 @@ CONDICIONES: Dict[str, Dict[str, str]] = {
     "CEF_HOY": {"etiqueta": "Contacto directo hoy", "abrev": "CEF", "nivel": "CLIENTE",
                 "descripcion": "Gestión de hoy con titular o tercero con acuerdo (CEF) en esta cartera.",
                 "fuente": "siscob.dbo.gestion + score.IndicadorResultado"},
+    # Gestionado hoy (Hardy, 08/12/2026): cualquier gestión del asesor hoy, sea cual sea su tipificación (CEF, CNE,
+    # NOC…). Sirve para no volver a sacar en la tarde a quien ya se trabajó en la mañana. Solo siscob.dbo.gestion: las
+    # llamadas de la máquina (pgestion) no tienen tipificación y lo ya marcado en el predictivo lo cubre «Ya enviado
+    # hoy». No la activa ninguna base usual.
+    "GESTIONADO_HOY": {"etiqueta": "Gestionado hoy", "abrev": "GES", "nivel": "CLIENTE",
+                       "descripcion": "El cliente tiene hoy al menos una gestión de asesor en esta cartera, con cualquier tipificación (contacto directo, contacto indirecto o no contacto). No cuenta las llamadas de la máquina sin asesor: para eso está «Ya enviado hoy».",
+                       "fuente": "siscob.dbo.gestion"},
     "PDP_CREADA_HOY": {"etiqueta": "PDP creada hoy", "abrev": "PDPH", "nivel": "CLIENTE",
                        "descripcion": "Promesa de pago registrada hoy en esta cartera.",
                        "fuente": "siscob.dbo.COMPROMISO (FechaGenero)"},
@@ -391,6 +398,11 @@ _SQL_CONDICION = {
     INNER JOIN score.IndicadorResultado AS r ON r.IdIndicador = g.IdIndicador
     WHERE g.Fecha >= :hoy AND g.Fecha < :manana AND g.idCartera IN ({carteras})
       AND r.Resultado IN ('TITULAR', 'TERCERO_ACUERDO'))""",
+    "GESTIONADO_HOY": """c_GESTIONADO_HOY AS (
+    SELECT DISTINCT LTRIM(RTRIM(COALESCE(NULLIF(LTRIM(RTRIM(g.DNI)), ''), cl.Dni))) COLLATE DATABASE_DEFAULT AS DNI
+    FROM siscob.dbo.gestion AS g WITH (NOLOCK)
+    LEFT JOIN siscob.dbo.Cliente AS cl WITH (NOLOCK) ON cl.IdCliente = g.IdCliente
+    WHERE g.Fecha >= :hoy AND g.Fecha < :manana AND g.idCartera IN ({carteras}))""",
     "EQUIVOCADO_HOY": """c_EQUIVOCADO_HOY AS (
     SELECT DISTINCT LTRIM(RTRIM(COALESCE(NULLIF(LTRIM(RTRIM(g.DNI)), ''), cl.Dni))) COLLATE DATABASE_DEFAULT AS DNI,
            CONVERT(CHAR(9), g.telefono) COLLATE DATABASE_DEFAULT AS Telefono
@@ -400,7 +412,7 @@ _SQL_CONDICION = {
     WHERE g.Fecha >= :hoy AND g.Fecha < :manana AND g.idCartera IN ({carteras})
       AND r.Resultado = 'EQUIVOCADO')""",
     # SISCOB.COMPROMISO: el cliente y su cartera salen de IdCliente. PAGADO trae SI, NO, S y N (14/11/2026):
-    # pagado = SI o S. (Ojo: el módulo de compromisos del CRM solo reconoce SI.)
+    # pagado = SI o S (desde el 08/12/2026 también en el módulo de compromisos del CRM).
     "PDP_CREADA_HOY": """c_PDP_CREADA_HOY AS (
     SELECT DISTINCT LTRIM(RTRIM(cl.Dni)) COLLATE DATABASE_DEFAULT AS DNI
     FROM siscob.dbo.COMPROMISO AS cp WITH (NOLOCK)

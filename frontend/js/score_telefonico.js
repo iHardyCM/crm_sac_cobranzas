@@ -23,15 +23,16 @@ const TRAMOS_PROPUESTOS = new Set(["MESES_CASTIGO", "DIAS_MORA", "DIAS_ATRASO", 
     "ORDEN_CLIENTE", "PAGO_ACUMULADO", "PAGO_OFICIAL_ACUMULADO", "PAGO_REGISTRADO_SISCOB", "MONTO_PDP_PAGADO",
     "MONTO_PAGADO_ACUM", "MONTO_PAGADO_MES", "MONTO_SISCOB"]);
 
-// Pestañas del modal de filtros. CONDICION_DIA son las condiciones en vivo (no vienen como campo).
+// Pestañas del modal de filtros. CONDICION_DIA y CONDICION_TELEFONO son las condiciones del día (no vienen como campo):
+// las de nivel cliente van en «Gestión cliente» y las de nivel teléfono en «Gestión teléfono» (08/12/2026, Hardy).
 // Un grupo nuevo del catálogo que no esté aquí cae en "Segmento cliente".
 const PESTANAS = [
     { clave: "SEGMENTO_CLIENTE", titulo: "Segmento cliente", nota: "Datos del cliente y sus cuentas (cuenta clientes)",
       grupos: ["CLIENTE", "SEGMENTO_BANCO", "SEGMENTO_PROPIO"] },
     { clave: "GESTION_CLIENTE", titulo: "Gestión cliente", nota: "Condiciones de hoy y gestión del mes (cuenta clientes)",
       grupos: ["CONDICION_DIA", "GESTION_CLIENTE"] },
-    { clave: "GESTION_TELEFONO", titulo: "Gestión teléfono", nota: "Score, gestión y datos del número (cuenta teléfonos)",
-      grupos: ["SCORE", "GESTION_TELEFONO", "TELEFONO"] },
+    { clave: "GESTION_TELEFONO", titulo: "Gestión teléfono", nota: "Score, condiciones de hoy, gestión y datos del número (cuenta teléfonos)",
+      grupos: ["CONDICION_TELEFONO", "SCORE", "GESTION_TELEFONO", "TELEFONO"] },
 ];
 
 // Orden de importancia de cada pestaña (15/11/2026, Hardy: "arriba lo más importante y abajo los complementarios").
@@ -405,6 +406,13 @@ async function descargarFueraBase(formato) {
 // Botones que cargan los filtros de las bases de todos los días. Después se puede seguir filtrando como siempre.
 // "solo": quedan marcados únicamente esos valores. "quitar": se desmarcan esos valores.
 const CONDICIONES_USUALES = { CEF_HOY: "QUITAR", PDP_VIGENTE: "QUITAR", PDP_CREADA_HOY: "QUITAR", PAGO_HOY: "QUITAR" };
+// «Teléfono nuevo en el mes» se elige como 0/1, igual que un filtro (08/12/2026, Hardy): 1 = nuevo.
+// Marcar solo 1 = deja solo los nuevos; solo 0 = quita los nuevos; los dos = no filtra.
+const CONDICIONES_BINARIAS = { TELEFONO_NUEVO_MES: [["1", "Nuevo en el mes"], ["0", "No nuevo"]] };
+const MODO_BINARIO = { SOLO: ["1"], QUITAR: ["0"], INDIFERENTE: ["1", "0"] };
+const pestanaCondicion = c => (c.nivel === "TELEFONO" ? "GESTION_TELEFONO" : "GESTION_CLIENTE");
+const condicionesDe = (clave, binarias) => (estado.catalogo?.condiciones || [])
+    .filter(c => pestanaCondicion(c) === clave && !!CONDICIONES_BINARIAS[c.Codigo] === binarias);
 // Lo que se quita en todas (25/11/2026, Hardy)
 // Condición SISCOB: por parecido, porque cada cartera escribe distinto (CANCELADO, FALLECIDO, RECLAMO…)
 const QUITAR_CONDICION = { campo: "SISCOB_CONDICION", quitarContiene: ["CANCEL", "FALLEC", "RECLAM"] };
@@ -492,6 +500,17 @@ const PLANTILLAS = [
         filtros: [
             { campo: "SEGUIMIENTO_ACTUAL", solo: ["CAÍDO"] },
             { campo: "SEGUIMIENTO_MES", quitar: ["Este mes"] },
+            { campo: "MG_TEL_6M", solo: CEF_TELEFONO },
+            QUITAR_CONDICION, QUITAR_PDP, EN_SAC,
+        ],
+    },
+    // Mes + históricos juntos (08/12/2026, Hardy): es la unión exacta de los dos anteriores (sin filtrar el mes del
+    // seguimiento), con lo mismo que quitan ellos.
+    {
+        id: "SEG_CAIDO_TODOS", nombre: "Seg. caídos (mes + hist.)",
+        ayuda: "Clientes cuyo último seguimiento cayó sin PDP ni pago, sea de este mes o de meses anteriores (junta «Seg. caídos del mes» y «Seg. caídos históricos»), por los teléfonos que fueron contacto en 6 meses.",
+        filtros: [
+            { campo: "SEGUIMIENTO_ACTUAL", solo: ["CAÍDO"] },
             { campo: "MG_TEL_6M", solo: CEF_TELEFONO },
             QUITAR_CONDICION, QUITAR_PDP, EN_SAC,
         ],
@@ -684,9 +703,11 @@ function renderPestanas() {
         const campo = estado.campos.get(codigo);
         if (campo && filtroActivo(codigo)) activos[pestanaDeGrupo(campo.Grupo)] = (activos[pestanaDeGrupo(campo.Grupo)] || 0) + 1;
     }
-    activos.GESTION_CLIENTE = (activos.GESTION_CLIENTE || 0) + Object.keys(estado.condiciones).length;
+    for (const c of estado.catalogo?.condiciones || []) {
+        if (estado.condiciones[c.Codigo]) activos[pestanaCondicion(c)] = (activos[pestanaCondicion(c)] || 0) + 1;
+    }
     const total = clave => camposVisibles().filter(c => pestanaDeGrupo(c.Grupo) === clave).length
-        + (clave === "GESTION_CLIENTE" && (estado.catalogo?.condiciones || []).length ? 1 : 0);
+        + (condicionesDe(clave, false).length ? 1 : 0) + condicionesDe(clave, true).length;
     $("tabsFiltros").innerHTML = PESTANAS.map(p => `<button type="button" role="tab" class="st-tab ${p.clave === estado.pestana ? "on" : ""}"
             data-pestana="${p.clave}" aria-selected="${p.clave === estado.pestana}">
             <strong>${esc(p.titulo)}</strong><small>${esc(p.nota)} · ${total(p.clave)}</small>
@@ -717,7 +738,7 @@ function htmlTileCampo(campo) {
     </div>`;
 }
 
-function htmlTileCondiciones(condiciones) {
+function htmlTileCondiciones(condiciones, titulo) {
     if (!condiciones.length) return "";
     const filas = condiciones.map(c => {
         const codigo = esc(c.Codigo);
@@ -729,10 +750,35 @@ function htmlTileCondiciones(condiciones) {
             <span class="st-cond">${boton("QUITAR", "Quitar", "Saca a quienes cumplen")}${boton("SOLO", "Solo", "Deja solo a quienes cumplen")}${boton("INDIFERENTE", "Indiferente", "No filtra")}</span>
         </div>`;
     }).join("");
-    return `<div class="st-tile st-tile-cond" data-tile-cond="1" data-nombre="${esc(("condiciones del día " + condiciones.map(c => c.etiqueta).join(" ")).toLowerCase())}">
-        <div class="st-tile-head"><span class="st-tile-titulo">Condiciones del día</span><span class="st-nivel vivo">en vivo</span></div>
+    return `<div class="st-tile st-tile-cond" data-tile-cond="1" data-nombre="${esc((titulo + " condiciones del día " + condiciones.map(c => c.etiqueta).join(" ")).toLowerCase())}">
+        <div class="st-tile-head"><span class="st-tile-titulo">${esc(titulo)}</span><span class="st-nivel vivo">en vivo</span></div>
         ${filas}
     </div>`;
+}
+
+// Condición elegida como 0/1 (CONDICIONES_BINARIAS). Las casillas se marcan en marcarTiles.
+function htmlTileBinaria(c) {
+    const codigo = esc(c.Codigo);
+    return `<div class="st-tile" data-tile-bin="${codigo}" data-nombre="${esc(`${c.etiqueta} ${c.Codigo} nuevo`.toLowerCase())}">
+        <div class="st-tile-head">
+            <span class="st-tile-titulo">${esc(c.etiqueta)}</span><span class="st-nivel">teléfonos</span>
+            <button type="button" class="st-ayuda-btn" data-ayuda-cond="${codigo}" aria-label="Qué es ${esc(c.etiqueta)}">?</button>
+        </div>
+        <div class="st-valores">${CONDICIONES_BINARIAS[c.Codigo].map(([v, texto]) => `<label class="st-valor" title="${esc(texto)}">
+            <input type="checkbox" data-cond-bin="${codigo}" data-bin="${v}" checked>
+            <span class="txt">${v} · ${esc(texto)}</span></label>`).join("")}</div>
+        <div class="st-tile-pie">Marca 1 para dejar solo los nuevos, 0 para quitarlos; los dos = no filtra.</div>
+    </div>`;
+}
+
+function cambiarBinaria(codigo) {
+    const marcados = [...document.querySelectorAll(`[data-cond-bin="${CSS.escape(codigo)}"]`)].filter(i => i.checked).map(i => i.dataset.bin);
+    if (!marcados.length) {
+        mostrarMensaje("Deja marcado al menos un valor (1, 0 o los dos).", "aviso");
+        marcarTiles();
+        return;
+    }
+    cambiarCondicion(codigo, marcados.length > 1 ? "INDIFERENTE" : (marcados[0] === "1" ? "SOLO" : "QUITAR"));
 }
 
 function construirMuro() {
@@ -752,7 +798,10 @@ function construirMuro() {
     const segmentos = resto.filter(c => GRUPOS_SEGMENTO.includes(c.Grupo)).sort(porEtiqueta);
     const complementarios = resto.filter(c => !GRUPOS_SEGMENTO.includes(c.Grupo)).sort(porEtiqueta);
     const tilesPrincipales = [
-        ...(grupos.includes("CONDICION_DIA") ? [htmlTileCondiciones(estado.catalogo?.condiciones || [])] : []),
+        ...(grupos.includes("CONDICION_DIA") ? [htmlTileCondiciones(condicionesDe("GESTION_CLIENTE", false), "Condiciones del día")] : []),
+        ...(grupos.includes("CONDICION_TELEFONO")
+            ? [htmlTileCondiciones(condicionesDe("GESTION_TELEFONO", false), "Condiciones del teléfono hoy"),
+               ...condicionesDe("GESTION_TELEFONO", true).map(htmlTileBinaria)] : []),
         ...principales.map(htmlTileCampo),
     ].filter(Boolean);
     const seccion = (titulo, nota, tiles) => tiles.length ? `<section class="st-seccion">
@@ -819,7 +868,16 @@ function marcarTiles() {
         fila.classList.toggle("activa", modo !== "INDIFERENTE");
         fila.querySelectorAll("[data-modo]").forEach(b => b.classList.toggle("on", b.dataset.modo === modo));
     });
-    document.querySelector("[data-tile-cond]")?.classList.toggle("activo", Object.keys(estado.condiciones).length > 0);
+    document.querySelectorAll("[data-tile-cond]").forEach(tile => tile.classList.toggle("activo",
+        [...tile.querySelectorAll("[data-fila-cond]")].some(f => estado.condiciones[f.dataset.filaCond])));
+    document.querySelectorAll("[data-tile-bin]").forEach(tile => {
+        const modo = estado.condiciones[tile.dataset.tileBin] || "INDIFERENTE";
+        tile.querySelectorAll("[data-bin]").forEach(i => {
+            i.checked = (MODO_BINARIO[modo] || MODO_BINARIO.INDIFERENTE).includes(i.dataset.bin);
+            i.closest(".st-valor")?.classList.toggle("off", !i.checked);
+        });
+        tile.classList.toggle("activo", modo !== "INDIFERENTE");
+    });
     if (estado.modalAbierto) renderPestanas();
     filtrarTiles();
 }
@@ -827,7 +885,7 @@ function marcarTiles() {
 function filtrarTiles() {
     const q = $("txtBuscarSeg").value.trim().toLowerCase();
     const soloActivos = $("chkSoloActivos").checked;
-    document.querySelectorAll("[data-tile], [data-tile-cond]").forEach(tile => {
+    document.querySelectorAll("[data-tile], [data-tile-cond], [data-tile-bin]").forEach(tile => {
         const visible = (!q || tile.dataset.nombre.includes(q)) && (!soloActivos || tile.classList.contains("activo"));
         tile.classList.toggle("hidden", !visible);
     });
@@ -910,7 +968,8 @@ function mostrarAyuda(boton) {
         if (!c) return;
         datos = { titulo: c.etiqueta, texto: c.descripcion,
                   filas: [["Nivel", c.nivel === "TELEFONO" ? "Teléfono" : "Cliente"], ["Fuente", c.fuente || "—"],
-                          ["Cuándo", "En vivo: lo ocurrido hoy en la cartera"]] };
+                          ...(CONDICIONES_BINARIAS[c.Codigo] ? [["Valores", CONDICIONES_BINARIAS[c.Codigo].map(([v, t]) => `${v} = ${t}`).join(" · ")]] : []),
+                          ["Cuándo", /_MES$/.test(c.Codigo) ? "Del mes: se compara con el mes anterior" : "En vivo: lo ocurrido hoy en la cartera"]] };
     }
     const pop = $("ayuda");
     pop.innerHTML = `<strong>${esc(datos.titulo)}</strong>${datos.texto ? `<p>${esc(datos.texto)}</p>` : ""}
@@ -1508,15 +1567,18 @@ async function elegirCartera(idcartera) {
 async function actualizarCartera() {
     const c = estado.carteras.find(x => Number(x.IdCartera) === estado.idcartera);
     if (!c) return;
-    const ok = confirm(`Actualizar ${c.IdCartera} · ${c.Nombre}\n\nRecalcula historial, score y datos del cliente. `
-        + "Puede tardar uno o varios minutos; mientras tanto la cartera no se puede volver a actualizar.\n\n¿Continuar?");
+    // Texto de aviso (08/12/2026, Hardy): el botón sirve para recalcular el score, no para ver lo de hoy.
+    const ok = confirm(`Actualizar ${c.IdCartera} · ${c.Nombre}\n\nRecalcula el score y los datos de esta cartera `
+        + "(y carga el historial de ayer si todavía falta). La cartera ya se actualiza sola a las 5 a. m.\n\n"
+        + "No hace falta para ver lo de hoy: los contactos, PDP y pagos del día se leen en vivo al filtrar y al generar.\n\n"
+        + "Puede tardar uno o varios minutos; mientras tanto la cartera no se puede volver a actualizar. ¿Continuar?");
     if (!ok) return;
     const boton = $("btnActualizar");
     await conBoton(boton, async () => {
         boton.textContent = "Actualizando…";
         mostrarMensaje("Actualizando la cartera. No cierres la página.", "aviso");
         cargaInicio("actualizar", `Actualizando ${c.IdCartera} · ${c.Nombre}`,
-            "Historial, score y datos del cliente. Puede tardar uno o varios minutos; no cierres la página.");
+            "Recalcula el score y los datos de la cartera. Puede tardar uno o varios minutos; no cierres la página.");
         try {
             const r = await postJson(`${API}/actualizar/${estado.idcartera}`, {});
             if (r.ocupada) {
@@ -1894,6 +1956,8 @@ function enlazarEventos() {
 
     const muro = $("muro");
     muro.addEventListener("change", e => {
+        const bin = e.target.closest("input[type=checkbox][data-bin]");
+        if (bin) return cambiarBinaria(bin.dataset.condBin);
         const caja = e.target.closest("input[type=checkbox][data-valor]");
         if (caja) alternarValor(caja.dataset.campo, caja.dataset.valor, caja.checked);
     });

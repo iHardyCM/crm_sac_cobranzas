@@ -267,11 +267,11 @@ def resumen_supervisor(dni: Optional[str] = None, usuario: Dict = UsuarioComprom
                     WHEN CAST(C.FECHACOMPROMISO AS DATE) > CAST(GETDATE() AS DATE) AND ISNULL(C.MONTOPAGADO,0) = 0
                     THEN 1 ELSE 0 END) AS VIGENTE,
                 SUM(CASE 
-                    WHEN PAGADO = 'SI'
+                    WHEN UPPER(LTRIM(RTRIM(C.PAGADO))) IN ('SI', 'S')
                     THEN 1 ELSE 0 END) AS CUMPLIDA,
                 SUM(C.MONTO) AS MONTO_TOTAL,
                 SUM(CASE 
-                    WHEN PAGADO = 'SI'
+                    WHEN UPPER(LTRIM(RTRIM(C.PAGADO))) IN ('SI', 'S')
                     THEN MONTOPAGADO ELSE 0 END) AS MONTO_PAGADO,
                 -- 🔥 BASE VENCIDA AL DÍA POR MONTO
                 SUM(CASE 
@@ -355,7 +355,7 @@ def exportar_cartera(dni: Optional[str] = None, usuario: Dict = UsuarioCompromis
             C.MONTO,
             CAST(C.FECHACOMPROMISO AS DATE) AS FECHA_COMPROMISO,
             CASE 
-                WHEN PAGADO = 'SI' THEN 'CUMPLIDA'
+                WHEN UPPER(LTRIM(RTRIM(C.PAGADO))) IN ('SI', 'S') THEN 'CUMPLIDA'
                 WHEN CAST(C.FECHACOMPROMISO AS DATE) = CAST(GETDATE() AS DATE)
                     THEN 'HOY'
                 WHEN CAST(C.FECHACOMPROMISO AS DATE) < GETDATE()
