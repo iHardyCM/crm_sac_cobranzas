@@ -138,6 +138,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
         # Estado de cuenta individual / CCM: carga SAC y asignacion de los DNI consultados.
         tareas["ec_sac"] = lambda: medir_fuente("estado_cuenta_sac_ms", lambda: consultar_sac_por_dni(dnis))
         tareas["ec_asignacion"] = lambda: medir_fuente("estado_cuenta_asignacion_ms", lambda: consultar_asignacion_estado_cuenta(dnis))
+        tareas["complementario"] = lambda: medir_fuente("complementario_ms", lambda: consultar_complementario(dnis))
     with ThreadPoolExecutor(max_workers=len(tareas)) as pool:
         futuros = {nombre: pool.submit(tarea) for nombre, tarea in tareas.items()}
         resultados: Dict[str, Any] = {}
@@ -192,6 +193,9 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
             cliente["tipo_calificacion"] = "Calificación"
             cliente["cartera_calificacion"] = None
     informacion_adicional = construir_informacion_adicional(rows)
+    complementario = resultados.get("complementario") if tipo_resultado != "GRUPO" else None
+    if tipo_resultado != "GRUPO" and complementario is None:
+        advertencias.append("No se pudo consultar la información complementaria (Search).")
 
     respuesta = {
         "encontrado": True,
@@ -222,6 +226,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
             asignacion_cal, grupal) if tipo_resultado == "GRUPO" else [],
         "cronograma_cuotas": cronograma,
         "informacion_adicional": informacion_adicional,
+        "complementario": complementario or {"disponible": False},
         "fuentes": {
             "asignacion": {"disponible": True, "fuente": "VW_CLIENTE_CRM_SAC"},
             "gestion": {"disponible": gestion.get("disponible", False), "fuente": "SISCOB"},
@@ -1368,6 +1373,128 @@ def consultar_sac_por_dni(dnis: List[str]) -> List[Dict[str, Any]]:
         return [dict(row) for row in conn.execute(query, params).mappings().all()]
 
 
+# ---------------------------------------------------------------------------
+# Información complementaria (Search) en "Más datos del cliente" (Hardy, 09/12/2026)
+# Fuentes (CobAuto):
+#   score.DatoComplementarioImportado  lo importado de Search: una fila por DNI y CODMES (columnas del exe).
+#   score.DatoComplementario           consolidado por DNI que usa el generador (situación laboral ya calculada).
+#   score.DatoComplementarioSbsDetalle deudas por entidad (hoja SBS DETALLE); se guarda desde la fase 25.
+# Se muestra la búsqueda más reciente del DNI. No se infiere nada: lo que la fuente no trae queda vacío.
+# ---------------------------------------------------------------------------
+SBS_DETALLE_MAXIMO = 15
+# SBS DETALLE trae, por entidad, líneas que no son deuda del cliente (Hardy, 10/12/2026): provisiones, rendimientos
+# devengados, garantías y avales que otorgó, coberturas y líneas de crédito no usadas; y líneas sin tipo. La ficha
+# agrupa por entidad y suma solo la deuda directa (préstamos, tarjetas, vencidos, castigados, judiciales...). Si una
+# entidad solo tiene esas otras líneas, no aparece. Calificación: la peor de la entidad (NOR < CPP < DEF < DUD < PER).
+SQL_SBS_POR_ENTIDAD = f"""
+;WITH s AS (
+    SELECT Entidad, Periodo, TipoCredito, Monto, DiasAtraso,
+           CASE WHEN NULLIF(LTRIM(RTRIM(TipoCredito)), N'') IS NULL THEN 0
+                WHEN TipoCredito LIKE N'%Provisi%' OR TipoCredito LIKE N'Rendimientos devengados%'
+                  OR TipoCredito LIKE N'%Garant%' OR TipoCredito LIKE N'%Aval%' OR TipoCredito LIKE N'Cobertura%'
+                  OR TipoCredito LIKE N'Responsabilidad por l%' THEN 0
+                ELSE 1 END AS EsDeuda,
+           CASE Condicion WHEN 'NOR' THEN 0 WHEN 'CPP' THEN 1 WHEN 'DEF' THEN 2 WHEN 'DUD' THEN 3 WHEN 'PER' THEN 4
+                ELSE -1 END AS Rango
+    FROM score.DatoComplementarioSbsDetalle WITH (NOLOCK)
+    WHERE CODMES = :codmes AND DOCUMENTO = :documento
+)
+SELECT TOP ({SBS_DETALLE_MAXIMO}) Entidad, MAX(Periodo) AS Periodo,
+       SUM(CASE WHEN EsDeuda = 1 THEN Monto ELSE 0 END) AS Deuda,
+       MAX(CASE WHEN EsDeuda = 1 THEN DiasAtraso END) AS DiasAtraso,
+       MAX(Rango) AS Rango,
+       MAX(CASE WHEN EsDeuda = 1 AND TipoCredito LIKE N'%castigad%' THEN 1 ELSE 0 END) AS Castigado,
+       MAX(CASE WHEN EsDeuda = 1 AND TipoCredito LIKE N'%judicial%' THEN 1 ELSE 0 END) AS Judicial
+FROM s
+GROUP BY Entidad
+HAVING SUM(EsDeuda) > 0
+ORDER BY Deuda DESC, Entidad
+"""
+CALIFICACION_SBS = {0: "Normal", 1: "CPP", 2: "Deficiente", 3: "Dudoso", 4: "Pérdida"}
+
+
+def consultar_complementario(dnis: List[str]) -> Dict[str, Any]:
+    claves = [identificador(value) for value in dnis if identificador(value)]
+    if not claves:
+        return {"disponible": False}
+    variantes = variantes_documento(claves)
+    params = {f"d{i}": valor for i, valor in enumerate(variantes)}
+    marcadores = ", ".join(f"CAST(:{key} AS NVARCHAR(40))" for key in params)
+    with engine_siscob.connect() as conn:
+        importado = conn.execute(text(f"""
+            SELECT TOP (1) i.* FROM score.DatoComplementarioImportado AS i WITH (NOLOCK)
+            WHERE i.DOCUMENTO IN ({marcadores})
+            ORDER BY i.CODMES DESC, i.FechaCarga DESC"""), params).mappings().first()
+        consolidado = conn.execute(text(f"""
+            SELECT TOP (1) d.* FROM score.DatoComplementario AS d WITH (NOLOCK)
+            WHERE d.DNI IN ({marcadores})"""), params).mappings().first()
+        detalle_instalado = bool(conn.execute(text(
+            "SELECT CASE WHEN OBJECT_ID(N'score.DatoComplementarioSbsDetalle', N'U') IS NULL THEN 0 ELSE 1 END"
+        )).scalar())
+        detalle: List[Dict[str, Any]] = []
+        if detalle_instalado and importado:
+            detalle = [dict(fila) for fila in conn.execute(text(SQL_SBS_POR_ENTIDAD),
+                {"codmes": importado["CODMES"], "documento": importado["DOCUMENTO"]}).mappings().all()]
+    return construir_complementario(dict(importado) if importado else None,
+                                    dict(consolidado) if consolidado else None, detalle, detalle_instalado)
+
+
+def construir_complementario(importado: Optional[Dict[str, Any]], consolidado: Optional[Dict[str, Any]],
+                             detalle: List[Dict[str, Any]], detalle_instalado: bool) -> Dict[str, Any]:
+    """Arma los cuatro grupos de la ficha: laboral, sistema financiero, bienes y ubicación."""
+    if not importado and not consolidado:
+        return {"disponible": False, "motivo": "El DNI no tiene información complementaria cargada."}
+    i = importado or {}
+    c = consolidado or {}
+    calificacion = limpiar_vacios({
+        "normal": numero(i.get("calificacion_normal")), "cpp": numero(i.get("calificacion_cpp")),
+        "deficiente": numero(i.get("calificacion_deficiente")), "dudoso": numero(i.get("calificacion_dudoso")),
+        "perdida": numero(i.get("calificacion_perdida")),
+    })
+    entidades = entero(i.get("cantidad_empresas"))
+    if entidades is None:
+        entidades = entero(c.get("EntidadesReportantes"))
+    return {
+        "disponible": True,
+        "codmes": entero(i.get("CODMES")) if importado else entero(c.get("Codmes")),
+        "fecha_carga": fecha_iso(i.get("FechaCarga") if importado else c.get("FechaCarga")),
+        "fuente": "Search (importado en el CRM)" if importado else texto(c.get("Fuente")),
+        "laboral": limpiar_vacios({
+            "situacion": texto(c.get("SituacionLaboral")),
+            "estado_ruc": texto(i.get("ruc_estado")) or texto(c.get("RucEstado")),
+            "empresa": texto(i.get("ruc_empresa")),
+            "ruc": texto(i.get("ruc_trabajo")),
+            "ultimo_mes_aporte": texto(i.get("anio_mes_cobro")) or texto(c.get("AnioMesCobro")),
+            "sueldo": numero(i.get("ruc_sueldo")),
+        }),
+        "financiero": {
+            "entidades": entidades,
+            "calificacion": calificacion,
+            "detalle": [limpiar_vacios({
+                "periodo": texto(d.get("Periodo")), "entidad": texto(d.get("Entidad")),
+                "calificacion": CALIFICACION_SBS.get(entero(d.get("Rango"))),
+                "deuda": numero(d.get("Deuda")), "dias_atraso": entero(d.get("DiasAtraso")),
+                "castigado": bool(entero(d.get("Castigado"))), "judicial": bool(entero(d.get("Judicial"))),
+            }) for d in detalle],
+            "detalle_instalado": detalle_instalado,
+        },
+        "bienes": limpiar_vacios({
+            "vehiculos": entero(i.get("numero_vehiculos")),
+            "copropiedad": entero(i.get("numero_copropiedad")),
+            "clase": texto(i.get("vehiculo_clase")), "marca": texto(i.get("vehiculo_marca")),
+            "anio_compra": entero(i.get("vehiculo_compra")), "anio_fabricacion": entero(i.get("vehiculo_fabricacion")),
+            "placa": texto(i.get("vehiculo_placa")),
+        }),
+        "ubicacion": limpiar_vacios({
+            "departamento": texto(i.get("departamento")) or texto(c.get("Departamento")),
+            "provincia": texto(i.get("provincia")) or texto(c.get("Provincia")),
+            "distrito": texto(i.get("distrito")) or texto(c.get("Distrito")),
+            "direccion": texto(i.get("direccion")),
+            "procedencia": texto(i.get("data_procedencia")),
+        }),
+    }
+
+
 def huella_sac(lectura: Dict[str, Any], indice: Dict[str, Any]) -> tuple:
     """Valores que definen el estado de cuenta; dos filas SAC de la misma operacion deben coincidir en todos."""
     return (lectura["cuota_inicial"], lectura["fecha_ct1"], tuple(lectura["capital"]),
@@ -1631,19 +1758,39 @@ def construir_estado_cuenta(operacion: Dict[str, Any], filas_sac: List[Dict[str,
     diferencia = round(capital_vencido - (suma_capital or 0), 2) if capital_vencido is not None else None
 
     # R7. Si paga hasta la cuota k, queda con los dias de la siguiente cuota vencida (o al dia).
+    # Carga incompleta (Hardy, 09/12/2026): si la siguiente cuota viene en la carga, la fila se simula igual. Solo la
+    # ultima fila depende de una cuota que no viene: su vencimiento se proyecta con la misma periodicidad
+    # (UltFecVen + n meses) y queda marcado como estimado. Si esa proyeccion aun no vence (contradice
+    # Nro_CuotasVencidas) o no se sabe cuantas cuotas vencidas hay, esa fila queda sin simulacion.
     fechas_ok = all(f["fecha_vencimiento"] for f in filas) and fecha_corte is not None
-    simulacion_disponible = completo and fechas_ok
     for i, fila in enumerate(filas):
-        if not simulacion_disponible:
-            fila["queda_con_dias"], fila["queda_con_estimado"] = None, False
+        fila["queda_con_dias"], fila["queda_con_estimado"], fila["queda_con_fuera_carga"] = None, False, False
+        if not fechas_ok:
             continue
         siguiente = next((f for f in filas[i + 1:] if f["dias_vencida"] is not None), None)
-        fila["queda_con_dias"] = siguiente["dias_vencida"] if siguiente else 0
-        fila["queda_con_estimado"] = bool(siguiente and siguiente["fecha_estimada"])
-    if not completo:
-        motivo_sim = "Faltan cuotas vencidas en la carga."
-    elif not fechas_ok:
+        if siguiente:
+            fila["queda_con_dias"] = siguiente["dias_vencida"]
+            fila["queda_con_estimado"] = bool(siguiente["fecha_estimada"])
+        elif completo:
+            fila["queda_con_dias"] = 0
+        elif vencidas is not None and MESES_ENTRE_CUOTAS_ESTIMADO and fecha_ct1:
+            numero_siguiente = fila["numero"] + 1
+            vence_siguiente = sumar_meses(fecha_ct1, (numero_siguiente - cuota_inicial) * MESES_ENTRE_CUOTAS_ESTIMADO)
+            dias_siguiente = (fecha_corte - vence_siguiente).days
+            if dias_siguiente >= 0:
+                fila["queda_con_dias"] = dias_siguiente
+                fila["queda_con_estimado"] = True
+                fila["queda_con_fuera_carga"] = True
+    simulacion_disponible = any(f["queda_con_dias"] is not None for f in filas)
+    if not fechas_ok:
         motivo_sim = "Faltan fechas de vencimiento."
+    elif not simulacion_disponible:
+        motivo_sim = "Faltan cuotas vencidas en la carga."
+    elif any(f["queda_con_dias"] is None for f in filas):
+        motivo_sim = "La siguiente cuota no viene en la carga y su vencimiento proyectado no cuadra con las cuotas vencidas."
+    elif not completo:
+        motivo_sim = ("Carga incompleta: los días después de la última cuota de la carga se estiman con el "
+                      "vencimiento proyectado de la siguiente.")
     else:
         motivo_sim = None
 
@@ -2079,6 +2226,18 @@ def entero(value: Any) -> Optional[int]:
     return int(value) if value is not None else None
 
 
+_FECHA_NUMERICA = re.compile(r"(\d{8})(?:\.0+)?")
+
+
+def texto_fecha(value: Any) -> str:
+    """Una fecha AAAAMMDD guardada como número llega como 20260302.0 (Hardy, 09/12/2026): se deja en 20260302."""
+    if isinstance(value, (float, Decimal)) and not isinstance(value, bool) and float(value).is_integer():
+        value = int(value)
+    raw = str(value).strip()
+    coincide = _FECHA_NUMERICA.fullmatch(raw)
+    return coincide.group(1) if coincide else raw
+
+
 def fecha_iso(value: Any) -> Optional[str]:
     if vacio(value):
         return None
@@ -2086,9 +2245,12 @@ def fecha_iso(value: Any) -> Optional[str]:
         return value.isoformat()
     if isinstance(value, date):
         return value.isoformat()
-    raw = str(value).strip()
+    raw = texto_fecha(value)
     if len(raw) == 8 and raw.isdigit():
-        return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+        try:
+            return date(int(raw[:4]), int(raw[4:6]), int(raw[6:8])).isoformat()
+        except ValueError:
+            return raw
     return raw
 
 
@@ -2099,7 +2261,7 @@ def a_fecha(value: Any) -> Optional[date]:
         return value
     if vacio(value):
         return None
-    raw = str(value).strip()[:10]
+    raw = texto_fecha(value)[:10]
     for formato in ("%Y-%m-%d", "%d/%m/%Y", "%Y%m%d"):
         try:
             return datetime.strptime(raw, formato).date()

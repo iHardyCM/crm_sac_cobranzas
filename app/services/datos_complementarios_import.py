@@ -40,6 +40,10 @@ from app.services import search_complementario as search
 from app.services.search_complementario import COLUMNAS_COMPATIBLES
 
 TABLA = "score.DatoComplementarioImportado"
+# Deudas por entidad de la hoja SBS DETALLE (Hardy, 09/12/2026): para ver en el CRM a qué bancos debe el cliente.
+# Tabla de tools/sql/score_telefonico_fase25_sbs_detalle.sql. Si no está instalada, la carga sigue igual y avisa.
+TABLA_SBS = "score.DatoComplementarioSbsDetalle"
+COLUMNAS_SBS = ("periodo", "entidad", "tipo_credito", "condicion", "monto", "dias_atraso")
 ALIAS = {"centro_laboral": "ruc_empresa", "dni": "DOCUMENTO", "nro_documento": "DOCUMENTO"}
 FILAS_POR_INSERT = 5000
 LARGO_MAXIMO = 500
@@ -298,6 +302,96 @@ def tokens_telefonos(usuario: str, es_admin: bool = False) -> Dict[Tuple[int, st
     return {clave: valor[1] for clave, valor in mejores.items()}
 
 
+def detalle_sbs(lectura) -> pd.DataFrame:
+    """Hoja SBS DETALLE con el DNI completado como DOCUMENTO (mismo criterio que el resumen)."""
+    if lectura is None:
+        return pd.DataFrame()
+    df = lectura.tabla("sbs_detalle")
+    if df is None or df.empty or "dni" not in df.columns:
+        return pd.DataFrame()
+    df = df.copy()
+    df["DOCUMENTO"] = df["dni"].map(_documento)
+    for col in COLUMNAS_SBS:
+        if col not in df.columns:
+            df[col] = None
+    return df[df["DOCUMENTO"].notna()][["DOCUMENTO", *COLUMNAS_SBS]].reset_index(drop=True)
+
+
+def _registros_sbs(detalle: pd.DataFrame) -> List[Dict[str, Optional[str]]]:
+    """Todo como texto: con fast_executemany pyodbc fija el tipo de cada columna con la primera fila, y un monto
+    NULL o un float mezclado terminaba en "Error converting data type varchar to numeric" (8114, 09/12/2026).
+    La conversión a número la hace SQL Server con TRY_CONVERT al pasar de #sbs a la tabla."""
+    largos = {"DOCUMENTO": 20, "periodo": 10, "entidad": 150, "tipo_credito": 200, "condicion": 20}
+    registros = []
+    for r in detalle.astype(object).where(detalle.notna(), None).to_dict("records"):
+        fila = {col: (str(r[col]).strip()[:largo] if r[col] is not None else None) for col, largo in largos.items()}
+        monto = r.get("monto")
+        dias = r.get("dias_atraso")
+        try:
+            fila["monto"] = f"{float(monto):.2f}" if monto is not None else None
+        except (TypeError, ValueError):
+            fila["monto"] = None
+        try:
+            fila["dias_atraso"] = str(int(float(dias))) if dias is not None else None
+        except (TypeError, ValueError):
+            fila["dias_atraso"] = None
+        registros.append(fila)
+    return registros
+
+
+def _insertar_sbs(detalle: pd.DataFrame, codmes: int, engine) -> Tuple[Optional[int], Optional[str]]:
+    """Reemplaza, para el CODMES, el detalle de los DNI que vienen. Devuelve (filas, aviso). Nunca rompe la carga."""
+    if detalle is None or detalle.empty:
+        return 0, None
+    try:
+        with engine.begin() as conn:
+            if not conn.execute(text(f"SELECT CASE WHEN OBJECT_ID(N'{TABLA_SBS}', N'U') IS NULL THEN 0 ELSE 1 END")).scalar():
+                return None, ("El detalle de deudas por entidad (SBS DETALLE) no se guardó: falta instalar "
+                              "tools/sql/score_telefonico_fase25_sbs_detalle.sql.")
+            conn.execute(text("""CREATE TABLE #sbs (DOCUMENTO NVARCHAR(20) COLLATE DATABASE_DEFAULT, periodo NVARCHAR(10),
+                entidad NVARCHAR(150), tipo_credito NVARCHAR(200), condicion NVARCHAR(20), monto NVARCHAR(40),
+                dias_atraso NVARCHAR(20));"""))
+            registros = _registros_sbs(detalle)
+            sql = text("INSERT INTO #sbs (DOCUMENTO, periodo, entidad, tipo_credito, condicion, monto, dias_atraso) "
+                       "VALUES (:DOCUMENTO, :periodo, :entidad, :tipo_credito, :condicion, :monto, :dias_atraso)")
+            for i in range(0, len(registros), FILAS_POR_INSERT):
+                conn.execute(sql, registros[i:i + FILAS_POR_INSERT])
+            conn.execute(text(f"""DELETE s FROM {TABLA_SBS} AS s
+                WHERE s.CODMES = :codmes AND EXISTS (SELECT 1 FROM #sbs AS i WHERE i.DOCUMENTO = s.DOCUMENTO);"""),
+                {"codmes": int(codmes)})
+            filas = conn.execute(text(f"""INSERT INTO {TABLA_SBS} (CODMES, DOCUMENTO, Periodo, Entidad, TipoCredito, Condicion,
+                    Monto, DiasAtraso, FechaCarga)
+                SELECT :codmes, DOCUMENTO, periodo, entidad, tipo_credito, condicion,
+                       TRY_CONVERT(DECIMAL(16, 2), monto), TRY_CONVERT(INT, dias_atraso), SYSDATETIME()
+                FROM #sbs;"""), {"codmes": int(codmes)}).rowcount
+            conn.execute(text("DROP TABLE #sbs;"))
+        return max(filas or 0, 0), None
+    except Exception:
+        logger.exception("No se pudo guardar el detalle SBS de la carga complementaria")
+        return None, "El detalle de deudas por entidad (SBS DETALLE) no se pudo guardar; el resto de la carga sí se guardó."
+
+
+def reprocesar_sbs_guardadas(engine=None) -> List[Dict[str, Any]]:
+    """Vuelve a guardar el detalle SBS de las cargas ya confirmadas que lo traen (sbs_detalle.pkl), en el orden en
+    que se confirmaron (la última manda, igual que al importar). Sirve para no volver a subir los archivos."""
+    if engine is None:
+        from app.core.db_siscob import engine_siscob as engine
+    if not CARPETA_RESULTADOS.exists():
+        return []
+    cargas = []
+    for carpeta in CARPETA_RESULTADOS.iterdir():
+        meta = _leer_meta(carpeta) if carpeta.is_dir() else None
+        archivo = carpeta / "sbs_detalle.pkl"
+        if meta and meta.get("confirmado") and meta.get("codmes") and archivo.exists():
+            cargas.append((str(meta["confirmado"]), carpeta, meta))
+    salida = []
+    for confirmado, carpeta, meta in sorted(cargas, key=lambda x: x[0]):
+        filas, aviso = _insertar_sbs(pd.read_pickle(carpeta / "sbs_detalle.pkl"), int(meta["codmes"]), engine)
+        salida.append({"Carga": carpeta.name, "Confirmado": confirmado, "Codmes": meta["codmes"],
+                       "Archivos": len(meta.get("archivos", [])), "Filas": filas, "Aviso": aviso})
+    return salida
+
+
 def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
                         archivos: Sequence[str]) -> Dict[str, Any]:
     """Deja en disco (24 h) lo necesario para descargar teléfonos y resumen sin volver a subir los archivos.
@@ -307,6 +401,7 @@ def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
     carpeta = CARPETA_RESULTADOS / token
     carpeta.mkdir(parents=True, exist_ok=True)
     tabla[COLUMNAS_COMPATIBLES].to_pickle(carpeta / "resumen.pkl")
+    detalle_sbs(lectura).to_pickle(carpeta / "sbs_detalle.pkl")
     opciones = None
     descartados = 0
     if lectura is not None:
@@ -451,13 +546,16 @@ def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuar
     insertados, reemplazados, cruce = _insertar(tabla, codmes, usuario, texto_carteras, engine)
     if not any(f["EnLaCarga"] for f in cruce):
         avisos.append("Ningún DNI de la carga es cliente de una cartera del generador.")
+    sbs_filas, aviso_sbs = _insertar_sbs(detalle_sbs(lectura), codmes, engine)
+    if aviso_sbs:
+        avisos.append(aviso_sbs)
     resultados = None
     if lectura is not None:
         resultados = _guardar_resultados(lectura, tabla, usuario, codmes,
                                          [d["Archivo"] for d in detalle if d["Formato"] == "SEARCH"])
         _marcar_guardada(CARPETA_RESULTADOS / resultados["Token"], codmes, tabla)
     return {"Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
-            "Insertados": insertados, "Reemplazados": reemplazados,
+            "Insertados": insertados, "Reemplazados": reemplazados, "SbsDetalle": sbs_filas,
             "CrucePorCartera": cruce, "Archivos": detalle, "Avisos": avisos, "Resultados": resultados}
 
 
@@ -597,10 +695,13 @@ def confirmar(token: str, usuario: str, codmes: Optional[int] = None, carteras: 
     if engine is None:
         from app.core.db_siscob import engine_siscob as engine
     insertados, reemplazados, cruce = _insertar(tabla, codmes, str(usuario)[:50], texto_carteras, engine)
+    archivo_sbs = carpeta / "sbs_detalle.pkl"
+    sbs_filas, aviso_sbs = _insertar_sbs(pd.read_pickle(archivo_sbs) if archivo_sbs.exists() else None, codmes, engine)
     meta = _marcar_guardada(carpeta, codmes, tabla)
+    avisos = list(meta.get("avisos", [])) + ([aviso_sbs] if aviso_sbs else [])
     return {"Token": token, "Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
-            "Insertados": insertados, "Reemplazados": reemplazados, "CrucePorCartera": cruce,
-            "Archivos": meta.get("detalle", []), "Avisos": meta.get("avisos", []),
+            "Insertados": insertados, "Reemplazados": reemplazados, "SbsDetalle": sbs_filas, "CrucePorCartera": cruce,
+            "Archivos": meta.get("detalle", []), "Avisos": avisos,
             "Telefonos": meta.get("telefonos")}
 
 

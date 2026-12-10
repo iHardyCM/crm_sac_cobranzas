@@ -24,7 +24,7 @@
     <section class="sg-card">
         <div class="sg-card-title">
             <h3>Nueva carga</h3>
-            <small>El segmento se pega a los clientes de todas las carteras de la entidad. Un dato por cliente.</small>
+            <small>El segmento se pega solo a los clientes de la cartera elegida (no se cruza con otras carteras). Un dato por cliente.</small>
         </div>
 
         <ol class="sg-pasos" aria-label="Pasos de la carga">
@@ -38,6 +38,10 @@
             <div class="sg-campo">
                 <label class="sg-label" for="selEntidad">Entidad</label>
                 <select id="selEntidad" class="sg-select"></select>
+            </div>
+            <div class="sg-campo">
+                <label class="sg-label" for="selCartera">Cartera</label>
+                <select id="selCartera" class="sg-select"></select>
                 <small id="carterasEntidad" class="sg-nota"></small>
             </div>
             <div class="sg-campo sg-ancho">
@@ -60,7 +64,7 @@
                 <div class="sg-campo sg-ancho">
                     <label class="sg-label" for="txtSegmento">Nombre del segmento</label>
                     <input id="txtSegmento" class="sg-input" maxlength="100" placeholder="Ej.: Segmentación COBEX castigo">
-                    <small class="sg-nota">Una carga nueva con el mismo nombre reemplaza a la vigente.</small>
+                    <small class="sg-nota">Una carga nueva con el mismo nombre en la misma cartera reemplaza a la vigente.</small>
                 </div>
                 <div class="sg-campo">
                     <label class="sg-label" for="selFuente">Fuente</label>
@@ -137,10 +141,10 @@
         <div class="sg-tabla-wrap">
             <table class="sg-tabla">
                 <thead>
-                    <tr><th>Id</th><th>Entidad</th><th>Segmento</th><th>Periodo</th><th>Archivo</th><th class="num">Campos</th>
+                    <tr><th>Id</th><th>Entidad</th><th>Cartera</th><th>Segmento</th><th>Periodo</th><th>Archivo</th><th class="num">Campos</th>
                         <th class="num">Clientes</th><th class="num">Sin cruce</th><th>Estado</th><th>Usuario</th><th>Fecha</th><th></th></tr>
                 </thead>
-                <tbody id="tbodyCargas"><tr><td colspan="12" class="sg-vacio">Cargando…</td></tr></tbody>
+                <tbody id="tbodyCargas"><tr><td colspan="13" class="sg-vacio">Cargando…</td></tr></tbody>
             </table>
         </div>
     </section>
@@ -150,10 +154,10 @@
 <script src="../js/session.js?v=887ddef4f1"></script>
 
 <!-- Layout global del CRM -->
-<script src="../js/app_layout.js?v=a8c7dd03a3"></script>
+<script src="../js/app_layout.js?v=4ceff92566"></script>
 
 <!-- JS propio de la vista -->
-<script src="../js/segmentos.js?v=437890b8b9"></script>
+<script src="../js/segmentos.js?v=e0b47ddc23"></script>
 
 </body>
 </html>

@@ -2,7 +2,8 @@
 """Carga de segmentos del banco (o propios) para el generador de bases.
 
 Seguridad: sesión válida con clave definitiva y perfil de visión global (administrador y jefes), como
-pide el diseño ("lo cargan administrador y jefe de cartera"). La carga es por entidad, no por cartera.
+pide el diseño ("lo cargan administrador y jefe de cartera"). Desde el 10/12/2026 la carga es por cartera:
+la pantalla manda id_cartera y el segmento solo se pega a los clientes de esa cartera.
 El archivo se manda en cada paso (analizar, vista previa, cargar): no queda guardado en el servidor.
 """
 import json

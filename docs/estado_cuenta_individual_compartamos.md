@@ -146,7 +146,7 @@ cancelación `20% Capital` sobre el saldo capital 660.64 = 528.512 = `Cancelacio
 - `completo = (cuotas_en_sac == Nro_CuotasVencidas)`. Si es `false` o `Nro_CuotasVencidas` es NULL: advertencia "El estado de cuenta muestra N de M cuotas vencidas".
 - `diferencia_capital = SdoCapitalVencido − Σ CT capital`. Se muestra si |diferencia| > 0.05. No se reparte ni se ajusta.
 
-**R7. Simulación de atraso** (solo si R5 tiene fechas y `completo = true`). Hardy (09/11): sirve para que el agente sepa con cuántos días de mora queda el cliente y a qué tramo baja.
+**R7. Simulación de atraso** (solo si R5 tiene fechas). Carga incompleta (Hardy, 09/12/2026): las filas cuya siguiente cuota viene en la carga se simulan igual; la última fila usa el vencimiento proyectado de la siguiente cuota (`UltFecVen` + n meses), marcado como estimado (`queda_con_fuera_carga = true`). Si esa cuota proyectada aún no vence o no se conoce `Nro_CuotasVencidas`, esa fila queda sin simulación. Hardy (09/11): sirve para que el agente sepa con cuántos días de mora queda el cliente y a qué tramo baja.
 Para cada cuota k listada: `atraso_si_paga_hasta_k = fecha_corte − vencimiento_(k+1)` si existe una cuota k+1 vencida; si no, 0. Es aritmética sobre fechas, no una regla de contención. Qué umbral de días evita la migración de calificación es de Compartamos y queda en Fase B.
 
 **R8. Duplicados.** Si SAC trae más de una fila para la misma operación con valores distintos, no se elige una: `disponible = false` con motivo. (El grupal hoy toma la primera con `setdefault`; ver hallazgo H1.)

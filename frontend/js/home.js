@@ -140,27 +140,31 @@ function pintarModulos(usuario) {
 // ---------------------------------------------------------------------------
 let modulosMostrados = [];
 
+// Mismos grupos y orden que el menú lateral (app_layout.js, NAV_GROUPS) (Hardy, 10/12/2026).
 const GRUPOS_HOME = [
-    { clave: "operacion", titulo: "Operación y seguimiento", tono: "" },
-    { clave: "calidad", titulo: "Calidad e IA", tono: "tono-calidad" },
+    { clave: "dia", titulo: "Mi día", tono: "" },
+    { clave: "equipo", titulo: "Equipo y metas", tono: "" },
+    { clave: "campanas", titulo: "Campañas", tono: "" },
     { clave: "datos", titulo: "Cargas y documentos", tono: "tono-datos" },
+    { clave: "calidad", titulo: "Calidad e IA", tono: "tono-calidad" },
     { clave: "admin", titulo: "Administración", tono: "tono-admin" }
 ];
 
-const GRUPO_POR_PAGINA = {
-    "ia_feedback.html": "calidad",
-    "susurro_ia.html": "calidad",
-    "consumo_ia.html": "calidad",
-    "importacion.html": "datos",
-    "pagos.html": "datos",
-    "canales.html": "datos",
-    "documentos.html": "datos",
-    "segmentos.html": "datos",
-    "zonas.html": "datos",
-    "search.html": "datos",
-    "admin_supervisores.html": "admin",
-    "admin_accesos.html": "admin"
-};
+// Página -> grupo, en el orden en que se muestran dentro del grupo. Lo que no esté aquí va a "Mi día", al final.
+const ORDEN_HOME = [
+    ["compartamos.html", "dia"], ["compromisos.html", "dia"], ["corporativo_pdp_hoy.html", "dia"],
+    ["supervisor.html", "equipo"], ["ritmo_meta.html", "equipo"], ["metas.html", "equipo"],
+    ["corporativo.html", "equipo"], ["control_horario.html", "equipo"],
+    ["score_telefonico.html", "campanas"], ["respuestas_mowa.html", "campanas"], ["telefonos.html", "campanas"],
+    ["zonas.html", "campanas"],
+    ["importacion.html", "datos"], ["pagos.html", "datos"], ["canales.html", "datos"], ["segmentos.html", "datos"],
+    ["search.html", "datos"], ["documentos.html", "datos"],
+    ["ia_feedback.html", "calidad"], ["susurro_ia.html", "calidad"], ["consumo_ia.html", "calidad"],
+    ["admin_supervisores.html", "admin"], ["admin_accesos.html", "admin"]
+];
+const GRUPO_POR_PAGINA = Object.fromEntries(ORDEN_HOME);
+const POSICION_HOME = Object.fromEntries(ORDEN_HOME.map(([pagina], i) => [pagina, i]));
+const posicionHome = modulo => POSICION_HOME[paginaDeRuta(modulo.ruta)] ?? ORDEN_HOME.length;
 
 // Trazos de 24x24 (estilo linea). Si una pagina no tiene icono se muestra la sigla.
 const ICONOS_HOME = {
@@ -235,13 +239,14 @@ function renderizarModulos(contenedor, filtro) {
 
     // Con pocos modulos los encabezados de area sobran: una sola rejilla.
     if (modulosMostrados.length <= 6) {
-        contenedor.innerHTML = `<div class="module-grid">${visibles.map(tarjetaModuloHome).join("")}</div>`;
+        const ordenados = [...visibles].sort((a, b) => posicionHome(a) - posicionHome(b));
+        contenedor.innerHTML = `<div class="module-grid">${ordenados.map(tarjetaModuloHome).join("")}</div>`;
         return;
     }
 
     contenedor.innerHTML = GRUPOS_HOME.map(grupo => {
-        const delGrupo = visibles.filter(m => (GRUPO_POR_PAGINA[paginaDeRuta(m.ruta)] || "operacion") === grupo.clave)
-            .sort((a, b) => Number(!!b.destacado) - Number(!!a.destacado));
+        const delGrupo = visibles.filter(m => (GRUPO_POR_PAGINA[paginaDeRuta(m.ruta)] || "dia") === grupo.clave)
+            .sort((a, b) => posicionHome(a) - posicionHome(b));
         if (!delGrupo.length) return "";
         return `
             <section class="module-group ${grupo.tono}">

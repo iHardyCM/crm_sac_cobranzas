@@ -160,15 +160,75 @@ function renderMasDatosClienteV2(data) {
     const contencion = renderContencionCRM(data.contencion);
     const grupo = renderContextoGrupoCRM(data.grupo);
     const mas = renderMasInformacionCRM(data.informacion_adicional);
-    if (!ident.length && !contencion && !grupo && !mas) return "";
+    const complementario = renderComplementarioCRM(data.complementario);
+    if (!ident.length && !contencion && !grupo && !mas && !complementario) return "";
     return `<details class="crm-v2-plegable crm-v2-mas">
-        <summary>Más datos del cliente <small>contención, grupo, perfil y datos de asignación</small></summary>
+        <summary>Más datos del cliente <small>situación laboral, sistema financiero, bienes, ubicación, contención y asignación</small></summary>
         <div class="crm-v2-mas-cuerpo">
             ${ident.length ? renderGrupoDetalle("Perfil", ident) : ""}
+            ${complementario}
             ${contencion || grupo ? `<div class="crm-v2-grid">${contencion}${grupo}</div>` : ""}
             ${mas}
         </div>
     </details>`;
+}
+
+// Información complementaria de Search (Hardy, 09/12/2026): la búsqueda más reciente del DNI.
+// Laboral, sistema financiero (con las entidades cuando la carga trae SBS DETALLE), bienes y ubicación.
+const SITUACION_RUC_CRM = { A: "Activo", C: "Cesado", P: "Pensionista", I: "Independiente", D: "Cesado" };
+function periodoTextoCRM(valor) {
+    const raw = String(valor ?? "").trim().replace(/\.0+$/, "");
+    if (!/^\d{6}$/.test(raw)) return tieneValor(valor) ? String(valor) : null;
+    const meses = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    return `${meses[Number(raw.slice(4)) - 1] || raw.slice(4)} ${raw.slice(0, 4)}`;
+}
+function renderComplementarioCRM(comp = {}) {
+    if (!comp?.disponible) {
+        return comp?.motivo ? `<section class="crm-detalle-grupo crm-comp"><header><h4>Información complementaria</h4></header><p class="crm-v2-vacio">${h(comp.motivo)}</p></section>` : "";
+    }
+    const pct = v => tieneValor(v) ? `${new Intl.NumberFormat("es-PE", { maximumFractionDigits: 1 }).format(Number(v))} %` : null;
+    const l = comp.laboral || {};
+    const estadoRuc = tieneValor(l.estado_ruc) ? (SITUACION_RUC_CRM[String(l.estado_ruc).trim().toUpperCase()] || l.estado_ruc) : null;
+    const laboral = itemsDisponibles([
+        ["Situación laboral", l.situacion], ["Estado en planilla", estadoRuc], ["Empresa", l.empresa], ["RUC empleador", l.ruc],
+        ["Último mes con aporte", periodoTextoCRM(l.ultimo_mes_aporte)], ["Sueldo reportado", moneyDato(l.sueldo)],
+    ]);
+    const f = comp.financiero || {};
+    const cal = f.calificacion || {};
+    const barras = [["normal", "Normal", "n"], ["cpp", "CPP", "c"], ["deficiente", "Deficiente", "d"], ["dudoso", "Dudoso", "u"], ["perdida", "Pérdida", "p"]]
+        .filter(([k]) => tieneValor(cal[k]));
+    const distribucion = barras.length ? `<div class="crm-comp-cal" role="img" aria-label="${attr(barras.map(([k, n]) => `${n} ${pct(cal[k])}`).join(", "))}">
+            <div class="crm-comp-barra">${barras.map(([k, , c]) => Number(cal[k]) > 0 ? `<i class="crm-comp-${c}" style="width:${Math.min(Number(cal[k]), 100)}%"></i>` : "").join("")}</div>
+            <div class="crm-comp-leyenda">${barras.map(([k, n, c]) => `<span><i class="crm-comp-${c}"></i>${h(n)} <b>${h(pct(cal[k]))}</b></span>`).join("")}</div>
+        </div>` : "";
+    const filasSbs = (f.detalle || []).map(d => `<tr><td>${h(d.entidad)}${d.castigado ? ' <span class="crm-comp-marca">castigada</span>' : ""}${d.judicial ? ' <span class="crm-comp-marca">judicial</span>' : ""}</td>
+            <td>${h(d.calificacion || "—")}</td><td class="numero">${h(money(d.deuda))}</td>
+            <td class="numero">${tieneValor(d.dias_atraso) ? h(format(d.dias_atraso)) : "—"}</td></tr>`).join("");
+    const periodoSbs = (f.detalle || []).find(d => tieneValor(d.periodo))?.periodo;
+    const entidades = filasSbs
+        ? `<table class="crm-comp-tabla"><caption>Deuda directa por entidad${periodoSbs ? ` · reporte SBS ${h(periodoTextoCRM(periodoSbs))}` : ""} (sin provisiones, avales, garantías ni líneas no usadas)</caption>
+            <thead><tr><th>Entidad</th><th>Peor calificación</th><th class="numero">Deuda directa</th><th class="numero">Máx. días de atraso</th></tr></thead><tbody>${filasSbs}</tbody></table>`
+        : `<p class="crm-v2-vacio">${f.detalle_instalado ? "La búsqueda de este DNI no trajo el detalle por entidad (hoja SBS DETALLE)." : "El detalle por entidad (a qué bancos debe) aparecerá cuando se instale la fase 25 y se vuelva a importar el Search."}</p>`;
+    const b = comp.bienes || {};
+    const vehiculo = [b.clase, b.marca, tieneValor(b.anio_fabricacion) ? `fabricado ${b.anio_fabricacion}` : null, tieneValor(b.anio_compra) ? `comprado ${b.anio_compra}` : null].filter(tieneValor).join(" · ");
+    const bienes = itemsDisponibles([
+        ["Vehículos", tieneValor(b.vehiculos) ? format(b.vehiculos) : null], ["En copropiedad", tieneValor(b.copropiedad) ? format(b.copropiedad) : null],
+        ["Vehículo", vehiculo || null], ["Placa", b.placa],
+    ]);
+    const u = comp.ubicacion || {};
+    const ubicacion = itemsDisponibles([
+        ["Departamento", u.departamento], ["Provincia", u.provincia], ["Distrito", u.distrito], ["Dirección", u.direccion], ["Fuente del dato", u.procedencia],
+    ]);
+    const nota = `Search ${tieneValor(comp.codmes) ? periodoTextoCRM(comp.codmes) : ""}${tieneValor(comp.fecha_carga) ? ` · cargado el ${formatFecha(comp.fecha_carga)}` : ""}`;
+    const bloque = (titulo, cuerpo) => `<section class="crm-detalle-grupo crm-comp"><header><h4>${h(titulo)}</h4><small>${h(nota)}</small></header>${cuerpo}</section>`;
+    const grilla = items => `<div class="detalle-operacion-grid">${items.map(([label, value]) => detalleDato(label, value)).join("")}</div>`;
+    const financiero = itemsDisponibles([["Entidades que le reportan", tieneValor(f.entidades) ? format(f.entidades) : null]]);
+    return [
+        laboral.length ? bloque("Situación laboral", grilla(laboral)) : "",
+        bloque("Sistema financiero", `${financiero.length ? grilla(financiero) : ""}${distribucion}${entidades}`),
+        bienes.length ? bloque("Bienes", grilla(bienes)) : bloque("Bienes", `<p class="crm-v2-vacio">Sin vehículos registrados en la búsqueda.</p>`),
+        ubicacion.length ? bloque("Ubicación según Search", grilla(ubicacion)) : "",
+    ].join("");
 }
 
 
@@ -345,32 +405,47 @@ function renderFilaOperacionCRM(item, index) {
     </tr>`;
 }
 
-function renderDetalleOperacionCRM(item = {}) {
+// Detalle de la operación (Hardy, 09/12/2026): arriba solo lo que se usa en la llamada; el resto en
+// "Ficha completa de la operación", plegada y sin repetir lo que ya está en la franja, la cabecera del cliente
+// o en las alternativas (las "Cuotas calculadas" eran los mismos montos que las alternativas).
+function renderFranjaOperacionCRM(item = {}) {
+    const ec = item.estado_cuenta || {};
+    const desde = ec.disponible && ec.cuotas?.[0]?.fecha_vencimiento ? `Desde ${formatFecha(ec.cuotas[0].fecha_vencimiento)}` : null;
+    const vencidas = tieneValor(item.cuotas_vencidas) ? `${format(item.cuotas_vencidas)}${tieneValor(item.cuotas_aprobadas) ? ` de ${format(item.cuotas_aprobadas)}` : ""}` : "—";
+    const alternativas = item.alternativas_cobro || [];
+    const cifra = (etiqueta, valor, sub, clase = "") => `<div class="crm-ec-cifra${clase ? ` ${clase}` : ""}"><span>${h(etiqueta)}</span><b>${h(valor)}</b>${tieneValor(sub) ? `<small>${h(sub)}</small>` : ""}</div>`;
+    const cobrar = alternativas.length
+        ? `<div class="crm-ec-cifra is-cobrar"><span>Qué cobrar</span>${alternativas.map(alt => `<small><b>${h(money(alt.monto))}</b> ${h(alt.nombre)}</small>`).join("")}</div>`
+        : cifra("Qué cobrar", "—", "Sin alternativas en la asignación", "is-cobrar");
+    return `<div class="crm-ec-resumen crm-op-franja" aria-label="Lo principal de la operación">
+        ${cifra("Mora", tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : "—", desde, "is-alerta")}
+        ${cifra("Cuotas vencidas", vencidas, tieneValor(item.ultima_cuota_atrasada) ? `Más antigua: N.° ${format(item.ultima_cuota_atrasada)}` : null)}
+        ${cifra("Capital vencido", tieneValor(item.capital_vencido) ? money(item.capital_vencido) : "—", tieneValor(item.capital) ? `Capital total ${money(item.capital)}` : null, "is-minimo")}
+        ${cifra("Último pago", tieneValor(item.fecha_ultimo_pago_asignacion) ? formatFecha(item.fecha_ultimo_pago_asignacion) : "—", "Según la asignación")}
+        ${cobrar}
+    </div>`;
+}
+
+function renderDetalleOperacionCRM(item = {}, cliente = window._consultaCompartamosCRM?.cliente || {}) {
+    const distinto = (valor, delCliente) => (tieneValor(valor) && String(valor) !== String(delCliente ?? "") ? valor : null);
     const contrato = itemsDisponibles([
-        ["Producto", item.producto], ["Línea", item.linea_negocio], ["Oficina", item.oficina],
-        ["Territorio", item.territorio], ["Segmento", item.segmento], ["Condición", item.condicion],
+        ["Producto", item.producto], ["Línea", item.linea_negocio], ["Oficina", distinto(item.oficina, cliente.oficina)],
+        ["Territorio", distinto(item.territorio, cliente.territorio)], ["Segmento", distinto(item.segmento, cliente.segmento)], ["Condición", item.condicion],
         [item.tipo_calificacion || "Calificación", item.calificacion], ["Cartera de la calificación", item.cartera_calificacion], ["Score", item.score], ["Tramo", item.tramo]
     ]);
     const credito = itemsDisponibles([
         ["Desembolso", moneyDato(item.monto_desembolso)], ["Fecha desembolso", fechaDato(item.fecha_desembolso)],
-        ["Cuotas aprobadas", item.cuotas_aprobadas], ["Cuotas atrasadas", item.cuotas_atrasadas],
-        ["Cuotas vencidas", item.cuotas_vencidas], ["Última atrasada", item.ultima_cuota_atrasada],
-        ["Monto cuota", moneyDato(item.monto_cuota)]
+        ["Cuotas atrasadas", item.cuotas_atrasadas], ["Monto cuota", moneyDato(item.monto_cuota)]
     ]);
     const saldos = itemsDisponibles([
-        ["Deuda", moneyDato(item.deuda_total)], ["Capital", moneyDato(item.capital)],
-        ["Capital vencido", moneyDato(item.capital_vencido)], ["Mora", tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : null],
-        ["Último pago asignación", fechaDato(item.fecha_ultimo_pago_asignacion)], ["Último vencimiento", fechaDato(item.ultimo_vencimiento)],
+        ["Deuda", moneyDato(item.deuda_total)], ["Último vencimiento", fechaDato(item.ultimo_vencimiento)],
         ["Fecha castigo", fechaDato(item.fecha_castigo)]
     ]);
-    const cuotas = Object.entries(item.cuotas_calculadas || {}).filter(([, value]) => value?.disponible).map(([key, value]) => [key.replace("cuota_", "Cuota "), money(value.valor)]);
+    const ficha = [renderGrupoDetalle("Situación contractual", contrato), renderGrupoDetalle("Crédito", credito), renderGrupoDetalle("Saldos y fechas", saldos)].join("");
     return `<section class="detalle-operacion-panel crm-detalle-operacion" aria-labelledby="tituloDetalleOperacion">
         <header class="detalle-operacion-header"><div><span class="section-kicker">Operación seleccionada</span><h3 id="tituloDetalleOperacion">Detalle de operación seleccionada</h3><p>${h(item.operacion)}</p></div><div class="crm-ec-acciones">${renderBotonEstadoCuentaCRM(item, true)}<span class="detalle-operacion-indicador">Activa</span></div></header>
-        ${renderGrupoDetalle("Situación contractual", contrato)}
-        ${renderGrupoDetalle("Crédito y cuotas", credito)}
-        ${cuotas.length ? renderGrupoDetalle("Cuotas calculadas", cuotas, "Cálculo visual: cada componente NULL se considera cero.") : ""}
-        ${renderGrupoDetalle("Saldos y fechas", saldos)}
-        ${item.alternativas_cobro?.length ? `<div class="crm-detalle-alternativas"><span class="section-kicker">Alternativas existentes</span>${item.alternativas_cobro.map(alt => `<span><b>${h(alt.nombre)}</b>${money(alt.monto)}</span>`).join("")}</div>` : ""}
+        ${renderFranjaOperacionCRM(item)}
+        ${ficha ? `<details class="crm-mas-informacion crm-op-ficha"><summary>Ficha completa de la operación</summary>${ficha}</details>` : ""}
     </section>`;
 }
 
@@ -934,6 +1009,7 @@ function pintarEstadoCuentaCRM() {
     const chips = [
         chip("Producto", item.producto), chip("Cartera", ec.cartera), chip(item.tipo_calificacion || "Calificación", item.calificacion),
         chip("Desembolso", desembolso),
+        chip("Último pago", tieneValor(item.fecha_ultimo_pago_asignacion) ? `${formatFecha(item.fecha_ultimo_pago_asignacion)} · asignación` : null),
         tieneValor(ec.cuotas_pagadas_asignacion) && tieneValor(aprobadas) ? chip("Pagadas", `${format(ec.cuotas_pagadas_asignacion)} de ${format(aprobadas)}`) : chip("Cuotas aprobadas", aprobadas),
         chip("Carga SAC", tieneValor(ec.fecha_carga) ? formatFecha(ec.fecha_carga) : null)
     ].join("");
@@ -950,7 +1026,7 @@ function pintarEstadoCuentaCRM() {
 function textoQuedaConCRM(fila) {
     if (!tieneValor(fila?.queda_con_dias)) return null;
     if (Number(fila.queda_con_dias) === 0) return "Queda al día";
-    return `Queda con ${format(fila.queda_con_dias)} días de atraso${fila.queda_con_estimado ? " (aprox.)" : ""}`;
+    return `Queda con ${format(fila.queda_con_dias)} días de atraso${fila.queda_con_estimado ? " (aprox.)" : ""}${fila.queda_con_fuera_carga ? ", según el vencimiento proyectado de la siguiente cuota, que no viene en la carga" : ""}`;
 }
 
 function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 0) {
@@ -973,11 +1049,12 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
         ${cifraCobroEstadoCuentaCRM(cifra, sel, ec)}
     </div>`;
     const faltan = conc.completo === false && tieneValor(conc.cuotas_vencidas) ? Math.max(0, Number(conc.cuotas_vencidas) - Number(conc.cuotas_en_sac || 0)) : 0;
-    const aviso = faltan ? `<div class="crm-modal-aviso crm-ec-aviso"><strong>La carga trae ${h(format(conc.cuotas_en_sac))} de ${h(format(conc.cuotas_vencidas))} cuotas vencidas.</strong><span>Faltan las ${h(format(faltan))} más recientes: lo que debe el cliente es mayor que lo que se ve aquí, y no se puede calcular con cuántos días queda después de pagar.</span></div>` : "";
+    const aviso = faltan ? `<div class="crm-modal-aviso crm-ec-aviso"><strong>La carga trae ${h(format(conc.cuotas_en_sac))} de ${h(format(conc.cuotas_vencidas))} cuotas vencidas.</strong><span>Faltan las ${h(format(faltan))} más recientes: lo que debe el cliente es mayor que lo que se ve aquí. Si paga hasta la última cuota de la carga, los días con que queda se estiman con el vencimiento proyectado de la siguiente (≈).</span></div>` : "";
     const rango = i => `rango-${Math.min(i, 2)}`;
     const desgloseCargos = fila => Object.entries(fila.componentes_cargos || {}).map(([nombre, valor]) => `${nombre}: ${tieneValor(valor) ? montoPlano(valor) : "—"}`).join(" · ");
     const sim = fila => !ec.simulacion_disponible || !tieneValor(fila.queda_con_dias) ? "—"
-        : Number(fila.queda_con_dias) === 0 ? `<b class="crm-ec-aldia">Al día</b>` : `<b>${h(format(fila.queda_con_dias))}</b> días${fila.queda_con_estimado ? " ≈" : ""}`;
+        : Number(fila.queda_con_dias) === 0 ? `<b class="crm-ec-aldia">Al día</b>`
+        : `<b${fila.queda_con_fuera_carga ? ` title="${attr(`La cuota N.° ${format(Number(fila.numero) + 1)} no viene en la carga: su vencimiento se proyecta cada ${format(ec.meses_entre_cuotas_estimado)} mes`)}"` : ""}>${h(format(fila.queda_con_dias))}</b> días${fila.queda_con_estimado ? " ≈" : ""}`;
     const estimada = fila => fila.fecha_estimada ? ` <span class="crm-ec-estimada" title="Fecha estimada: la carga solo trae el vencimiento de la cuota más antigua">≈</span>` : "";
     const seguroAjustado = Boolean(ec.seguro_ajustado_por_asignacion);
     const fuenteSeguro = fila => fila.seguro_fuente === "ASIGNACION"
@@ -1049,7 +1126,7 @@ function celdaCobroCampanaCRM(cobro) {
 }
 
 function cifraCobroEstadoCuentaCRM(cifra, sel, ec) {
-    const queda = ec.simulacion_disponible ? textoQuedaConCRM(sel) : `Días resultantes: no se pueden calcular. ${ec.simulacion_motivo || ""}`;
+    const queda = (ec.simulacion_disponible && textoQuedaConCRM(sel)) || `Días resultantes: no se pueden calcular. ${ec.simulacion_motivo || ""}`;
     const sol = valor => tieneValor(valor) ? `S/ ${montoEntero(valor)}` : "—";
     const referencias = `mínimo ${sol(sel.acumuladoMinimo)} · total ${sol(sel.acumuladoTotal)}`;
     const cobro = sel.cobro;
@@ -1237,7 +1314,7 @@ function tieneValor(value) { return value !== undefined && value !== null && Str
 function numeroValido(value) { if (!tieneValor(value)) return null; const numero = Number(String(value).replace(/,/g, "")); return Number.isFinite(numero) ? numero : null; }
 function format(value) { const numero = numeroValido(value); return numero === null ? "—" : new Intl.NumberFormat("es-PE").format(numero); }
 function money(value) { const numero = numeroValido(value); return numero === null ? "—" : `S/ ${new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(numero)}`; }
-function formatFecha(value) { if (!tieneValor(value)) return "—"; const raw = String(value).trim(); if (/^\d{4}-\d{2}-\d{2}/.test(raw)) { const [year, month, day] = raw.slice(0, 10).split("-"); return `${day}/${month}/${year}`; } if (/^\d{8}$/.test(raw)) return `${raw.slice(6, 8)}/${raw.slice(4, 6)}/${raw.slice(0, 4)}`; return raw; }
+function formatFecha(value) { if (!tieneValor(value)) return "—"; const raw = String(value).trim().replace(/^(\d{8})\.0+$/, "$1"); if (/^\d{4}-\d{2}-\d{2}/.test(raw)) { const [year, month, day] = raw.slice(0, 10).split("-"); return `${day}/${month}/${year}`; } if (/^\d{8}$/.test(raw)) return `${raw.slice(6, 8)}/${raw.slice(4, 6)}/${raw.slice(0, 4)}`; return raw; }
 function safe(value) { return tieneValor(value) ? value : "—"; }
 function h(value) { return String(safe(value)).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;"); }
 function attr(value) { return h(value); }

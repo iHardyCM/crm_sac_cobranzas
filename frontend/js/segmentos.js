@@ -76,9 +76,16 @@ function entidadActual() {
     return estado.entidades.find(e => e.codigo === $("selEntidad").value);
 }
 
+// Cada segmento es de una sola cartera (10/12/2026): castigo individual y grupal no comparten clúster.
 function pintarEntidad() {
     const e = entidadActual();
-    $("carterasEntidad").textContent = e ? `Carteras: ${e.carteras.join(", ") || "ninguna"}` : "";
+    const detalle = e?.carteras_detalle || (e?.carteras || []).map(id => ({ id, nombre: `CARTERA ${id}` }));
+    $("selCartera").innerHTML = detalle.length
+        ? (detalle.length > 1 ? `<option value="">Elige la cartera…</option>` : "")
+          + detalle.map(c => `<option value="${esc(c.id)}">${esc(c.id)} - ${esc(c.nombre)}</option>`).join("")
+        : `<option value="">Sin carteras</option>`;
+    $("carterasEntidad").textContent = detalle.length > 1
+        ? "El segmento solo se pega a los clientes de esta cartera." : "";
     const opcion = $("selTipoClave").querySelector('option[value="CODIGO_BANCO"]');
     opcion.disabled = !(e && e.codigo_banco);
     if (opcion.disabled && $("selTipoClave").value === "CODIGO_BANCO") $("selTipoClave").value = "DNI";
@@ -215,6 +222,12 @@ function agregarFiltro(columna = null, marcados = null) {
     pintarColumnas();
 }
 
+function carteraElegida() {
+    const v = $("selCartera").value;
+    if (!v) throw new Error("Elige la cartera a la que pertenece el segmento.");
+    return Number(v);
+}
+
 function definicion() {
     const columnas = [...document.querySelectorAll("#tbodyColumnas tr[data-columna]")]
         .filter(tr => tr.querySelector("[data-usar]").checked)
@@ -233,7 +246,8 @@ function definicion() {
     if (!columnas.length) throw new Error("Marca al menos una columna para cargar.");
     if (!$("txtSegmento").value.trim()) throw new Error("Escribe el nombre del segmento.");
     return {
-        entidad: $("selEntidad").value, segmento: $("txtSegmento").value.trim(), fuente: $("selFuente").value,
+        entidad: $("selEntidad").value, id_cartera: carteraElegida(), segmento: $("txtSegmento").value.trim(),
+        fuente: $("selFuente").value,
         hoja: $("selHoja").disabled ? null : $("selHoja").value || null,
         columna_clave: $("selClave").value, tipo_clave: $("selTipoClave").value,
         columna_periodo: $("selPeriodo").value || null, periodo: $("selPeriodo").value ? null : $("txtPeriodo").value.trim(),
@@ -270,6 +284,8 @@ async function vistaPrevia() {
             (o agrega un filtro) antes de cargar. Ejemplos: ${r.ejemplos_conflicto.map(c =>
             `${esc(c.clave)} · ${esc(c.campo)}: ${esc((c.valores || []).join(" / "))}`).join("; ")}</div>`);
     }
+    (r.campos_compartidos || []).forEach(c => avisos.push(`<div class="sg-mensaje aviso">${esc(c.campo)} ya existe
+        en el generador como "${esc(c.etiqueta)}": se usa el mismo filtro. En esta cartera sus valores salen de este archivo.</div>`));
     if (r.codigos_sin_cruce) {
         avisos.push(`<div class="sg-mensaje aviso">${num(r.codigos_sin_cruce)} código(s) no están en la asignación vigente
             y quedan fuera. Ejemplos: ${r.ejemplos_sin_cruce.map(esc).join(", ")}</div>`);
@@ -278,7 +294,7 @@ async function vistaPrevia() {
         const detalle = Object.entries(r.por_cartera || {}).map(([c, n]) => `${esc(c)}: ${num(n)}`).join(" · ") || "ninguna";
         const fuera = Number(r.clientes) - Number(r.en_score || 0);
         avisos.push(`<div class="sg-mensaje ${r.en_score ? "aviso" : "error"}">${num(fuera)} de ${num(r.clientes)} cliente(s)
-            no están hoy en la base del score de ninguna cartera de ${esc(r.entidad)}: el generador no los mostrará.
+            no están hoy en la base del score de la cartera ${esc(r.id_cartera ?? r.entidad)}: el generador no los mostrará.
             Clientes por cartera: ${detalle}.${r.en_score ? "" : " Revisa que la columna sea la del DNI."}</div>`);
     }
     if (r.sin_clave) avisos.push(`<div class="sg-mensaje aviso">${num(r.sin_clave)} fila(s) sin clave de cliente: quedan fuera.</div>`);
@@ -304,11 +320,11 @@ async function cargar() {
     }
     const r = await pedir(`${API}/cargar`, { method: "POST", body: formulario({ definicion: clave }) });
     const campos = def.columnas.map(c => `${c.etiqueta} (${c.campo})`).join(", ");
-    const carteras = Object.keys(r.por_cartera || {}).join(", ") || "ninguna";
+    const carteras = `${def.id_cartera} (${num((r.por_cartera || {})[def.id_cartera] || 0)} clientes en el score)`;
     reiniciarFormulario();
     mostrarMensaje(`Carga ${r.id_carga} hecha: ${num(r.clientes)} clientes, ${num(r.filas_insertadas)} datos. `
         + `En el generador: pestaña Segmento cliente, sección "Segmentos del banco" → ${campos}. `
-        + `Carteras con estos clientes en el score: ${carteras}. Si el generador ya estaba abierto, recárgalo.`, "ok");
+        + `Cartera: ${carteras}. Si el generador ya estaba abierto, recárgalo.`, "ok");
     cargarHistorial();
 }
 
@@ -338,16 +354,17 @@ async function cargarHistorial() {
     try {
         const { data } = await pedir(`${API}/cargas?limite=100`);
         tbody.innerHTML = (data || []).length ? data.map(c => `<tr>
-            <td>${esc(c.IdCarga)}</td><td>${esc(c.Entidad)}</td><td><strong>${esc(c.Segmento)}</strong></td>
+            <td>${esc(c.IdCarga)}</td><td>${esc(c.Entidad)}</td><td>${esc(c.Cartera || "Toda la entidad")}</td>
+            <td><strong>${esc(c.Segmento)}</strong></td>
             <td>${esc(c.Periodo)}</td><td title="${esc(c.Archivo)}">${esc(c.Archivo)}</td>
             <td class="num">${num(c.Campos)}</td><td class="num">${num(c.ClientesCargados)}</td><td class="num">${num(c.CodigosSinCruce)}</td>
             <td><span class="sg-estado ${esc(String(c.Estado).toLowerCase())}">${esc(c.Estado)}</span></td>
             <td>${esc(c.Usuario)}</td><td>${esc(String(c.FechaCarga || "").replace("T", " ").slice(0, 16))}</td>
             <td>${c.Estado === "VIGENTE" ? `<button type="button" class="sg-btn sm" data-anular="${esc(c.IdCarga)}">Anular</button>` : ""}</td>
-        </tr>`).join("") : `<tr><td colspan="12" class="sg-vacio">Todavía no hay cargas.</td></tr>`;
+        </tr>`).join("") : `<tr><td colspan="13" class="sg-vacio">Todavía no hay cargas.</td></tr>`;
     } catch (error) {
         if (error instanceof SesionInvalidaError) return;
-        tbody.innerHTML = `<tr><td colspan="12" class="sg-vacio">${esc(error.message)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="13" class="sg-vacio">${esc(error.message)}</td></tr>`;
     }
 }
 
@@ -361,6 +378,7 @@ async function anular(boton) {
 // ------------------------------------------------------------------ eventos
 function enlazarEventos() {
     $("selEntidad").addEventListener("change", pintarEntidad);
+    $("selCartera").addEventListener("change", limpiarPrevia);
     $("archivo").addEventListener("change", () => {
         estado.analisis = null;
         $("selHoja").innerHTML = `<option value="">Primera hoja</option>`;

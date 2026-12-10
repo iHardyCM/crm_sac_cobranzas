@@ -4,12 +4,17 @@
 Reglas (diseño del generador, sección 8, aprobadas por Hardy el 14/11/2026):
   - Un dato único por cliente. Si un cliente trae dos valores distintos en una columna, la carga no se hace
     y se muestra el conflicto: no se elige un valor en silencio.
-  - La carga es por entidad: el segmento se pega al cliente en todas las carteras de la entidad.
+  - La carga es por cartera (Hardy, 10/12/2026): el segmento se pega al cliente SOLO en la cartera elegida.
+    Así el clúster de castigo individual (124) no se cruza con el de castigo grupal (144) aunque el DNI esté en
+    las dos. Las cargas antiguas sin cartera (IdCartera NULL) siguen aplicando a toda la entidad.
   - La clave del archivo es el código del banco (se traduce a DNI con la asignación vigente, según
     score.EntidadClaveCliente) o el DNI.
-  - Una carga nueva con el mismo nombre de segmento reemplaza a la vigente; la anterior queda en el historial.
+  - Una carga nueva con el mismo nombre de segmento EN LA MISMA CARTERA reemplaza a la vigente; la anterior queda
+    en el historial. El mismo código de campo (p. ej. CLUSTER_ML) puede llenarse en carteras distintas.
   - Cada columna queda en el catálogo (score.Campo, origen DATO, grupo Segmentos del banco/propios) y el
-    generador la lee por score.vw_DatoCliente, igual que los datos del corte.
+    generador la lee por score.vw_DatoCliente, igual que los datos del corte. Si el código ya existe con otro
+    origen (p. ej. CLUSTER_ML del corte de la 132), se reutiliza el mismo filtro y su ficha del catálogo no se
+    toca; solo se agrega la cartera en score.CampoCartera (10/12/2026).
 
 Este módulo no depende de la pantalla: lo usa tools/cargar_segmentos.py y lo usará la carga desde el CRM.
 """
@@ -51,6 +56,7 @@ class DefinicionCarga:
     filtros: Dict[str, List[str]] = field(default_factory=dict)   # columna → valores que se quedan
     columna_periodo: Optional[str] = None
     periodo: Optional[str] = None                                 # AAAAMM si el archivo no lo trae
+    id_cartera: Optional[int] = None                              # cartera destino; None = toda la entidad (antiguo)
 
 
 class CargaInvalida(ValueError):
@@ -278,6 +284,10 @@ def _cruce_score(conn, carteras: List[int], dnis: set) -> tuple:
 def previsualizar(conn, d: DefinicionCarga, df: pd.DataFrame) -> Dict[str, Any]:
     prep = preparar(df, d)
     id_entidad, carteras = _entidad(conn, d.entidad)
+    if d.id_cartera is not None:
+        if d.id_cartera not in carteras:
+            raise CargaInvalida(f"La cartera {d.id_cartera} no pertenece a {d.entidad} (carteras: {carteras}).")
+        carteras = [d.id_cartera]
     filas: List[Dict[str, Any]] = []
     sin_cruce: List[str] = []
     conflictos = list(prep["conflictos"])
@@ -312,10 +322,11 @@ def previsualizar(conn, d: DefinicionCarga, df: pd.DataFrame) -> Dict[str, Any]:
     dnis = {f["DNI"] for f in filas}
     clientes = len(dnis)
     en_score, por_cartera = _cruce_score(conn, carteras, dnis)
-    errores_catalogo = validar_catalogo(conn, d, id_entidad)
+    errores_catalogo = validar_catalogo(conn, d, id_entidad, carteras)
     return {
-        "errores_catalogo": errores_catalogo,
-        "entidad": d.entidad, "id_entidad": id_entidad, "carteras": carteras, "segmento": d.segmento,
+        "errores_catalogo": errores_catalogo, "campos_compartidos": campos_compartidos(conn, d),
+        "entidad": d.entidad, "id_entidad": id_entidad, "carteras": carteras, "id_cartera": d.id_cartera,
+        "segmento": d.segmento,
         "periodo": prep["periodo"], "filas_archivo": prep["filas_archivo"], "filas_filtradas": prep["filas_filtradas"],
         "claves": len(prep["valores"]), "sin_clave": prep["sin_clave"], "clientes": clientes,
         "codigos_sin_cruce": len(sin_cruce), "ejemplos_sin_cruce": sin_cruce[:MAX_EJEMPLOS],
@@ -342,7 +353,7 @@ def cargar(conn, d: DefinicionCarga, df: pd.DataFrame, archivo: str, usuario: st
         conn.execute(text("""
             MERGE score.Campo AS t
             USING (SELECT :codigo AS Codigo) AS s ON t.Codigo = s.Codigo
-            WHEN MATCHED THEN UPDATE SET Etiqueta = :etiqueta, Abreviatura = :abrev, Grupo = :grupo, TipoFiltro = 'LISTA',
+            WHEN MATCHED AND t.Fuente LIKE N'score.SegmentoCliente%' THEN UPDATE SET Etiqueta = :etiqueta, Abreviatura = :abrev, Grupo = :grupo, TipoFiltro = 'LISTA',
                  Origen = 'DATO', ColumnaOrigen = NULL, OrdenValores = :orden, Descripcion = :descr, Fuente = :fuente,
                  Actualizacion = N'Cuando llega el archivo (carga de segmentos)', Activo = 1
             WHEN NOT MATCHED THEN INSERT (Codigo, Etiqueta, Abreviatura, Grupo, TipoFiltro, Origen, ColumnaOrigen,
@@ -361,16 +372,19 @@ def cargar(conn, d: DefinicionCarga, df: pd.DataFrame, archivo: str, usuario: st
                      VALUES (:campo, :idcartera, 'CLIENTE', N'score.SegmentoCliente', :columna);"""),
                 {"campo": c.campo, "idcartera": idcartera, "columna": f"{d.segmento} · {c.columna}"[:128]})
 
+    # Reemplaza solo la carga vigente con el mismo nombre en la misma cartera (o la de toda la entidad si es antigua)
     conn.execute(text("""
         UPDATE score.SegmentoCarga SET Estado = 'REEMPLAZADA'
-        WHERE IdEntidad = :e AND Segmento = :s AND Estado = 'VIGENTE'"""), {"e": p["id_entidad"], "s": d.segmento})
+        WHERE IdEntidad = :e AND Segmento = :s AND Estado = 'VIGENTE'
+          AND ((:cart IS NULL AND IdCartera IS NULL) OR IdCartera = :cart)"""),
+        {"e": p["id_entidad"], "s": d.segmento, "cart": d.id_cartera})
     id_carga = int(conn.execute(text("""
-        INSERT INTO score.SegmentoCarga (IdEntidad, Fuente, Segmento, Periodo, Archivo, ColumnaClave, TipoClave,
-               FilasArchivo, ClientesCargados, CodigosSinCruce, Estado, Usuario)
+        INSERT INTO score.SegmentoCarga (IdEntidad, IdCartera, Fuente, Segmento, Periodo, Archivo, ColumnaClave,
+               TipoClave, FilasArchivo, ClientesCargados, CodigosSinCruce, Estado, Usuario)
         OUTPUT INSERTED.IdCarga
-        VALUES (:e, :f, :s, :p, :a, :cc, :tc, :fa, :cl, :sc, 'VIGENTE', :u)"""),
-        {"e": p["id_entidad"], "f": d.fuente, "s": d.segmento, "p": p["periodo"], "a": archivo[:260],
-         "cc": d.columna_clave, "tc": d.tipo_clave, "fa": p["filas_archivo"], "cl": p["clientes"],
+        VALUES (:e, :cart, :f, :s, :p, :a, :cc, :tc, :fa, :cl, :sc, 'VIGENTE', :u)"""),
+        {"e": p["id_entidad"], "cart": d.id_cartera, "f": d.fuente, "s": d.segmento, "p": p["periodo"],
+         "a": archivo[:260], "cc": d.columna_clave, "tc": d.tipo_clave, "fa": p["filas_archivo"], "cl": p["clientes"],
          "sc": p["codigos_sin_cruce"], "u": usuario}).scalar())
     filas = [{"IdCarga": id_carga, **f} for f in p["filas"]]
     conn.execute(text("""INSERT INTO score.SegmentoCliente (IdCarga, Campo, CodigoBanco, DNI, Valor)
@@ -468,10 +482,16 @@ def definicion_desde_dict(datos: Dict[str, Any]) -> DefinicionCarga:
     columna_periodo = _texto(datos.get("columna_periodo"))
     if not columna_periodo and not (periodo and PERIODO.match(periodo)):
         raise CargaInvalida("Indica el periodo (AAAAMM) o la columna del archivo que lo trae.")
+    # Desde la pantalla la cartera es obligatoria: cada segmento es de una sola cartera (10/12/2026)
+    try:
+        id_cartera = int(str(datos.get("id_cartera")).strip())
+    except (TypeError, ValueError):
+        raise CargaInvalida("Elige la cartera a la que pertenece el segmento.")
     return DefinicionCarga(
         entidad=texto("entidad", 30).upper(), segmento=texto("segmento", 100), columna_clave=texto("columna_clave", 128),
         tipo_clave=tipo_clave, columnas=columnas, fuente=fuente, hoja=_texto(datos.get("hoja")),
-        filtros=filtros, columna_periodo=columna_periodo, periodo=None if columna_periodo else periodo)
+        filtros=filtros, columna_periodo=columna_periodo, periodo=None if columna_periodo else periodo,
+        id_cartera=id_cartera)
 
 
 def texto_c(c: Dict[str, Any], clave: str) -> str:
@@ -481,27 +501,64 @@ def texto_c(c: Dict[str, Any], clave: str) -> str:
     return v
 
 
-def validar_catalogo(conn, d: DefinicionCarga, id_entidad: int) -> List[str]:
-    """Errores que impiden cargar: un código que ya es de otro dato del generador, una abreviatura de otro campo,
-    o un código que ya llena otro segmento vigente de la misma entidad (el cliente tendría dos valores)."""
+def validar_catalogo(conn, d: DefinicionCarga, id_entidad: int, carteras: Optional[List[int]] = None) -> List[str]:
+    """Errores que impiden cargar.
+
+    Un código es un CONCEPTO (score.Campo) y cada cartera dice de dónde lo saca (score.CampoCartera). Por eso un
+    segmento puede llenar un código que ya existe (p. ej. CLUSTER_ML, que en la 132 sale del corte de Analytics)
+    en OTRA cartera: el filtro es el mismo y el origen se distingue por cartera (Hardy, 10/12/2026). Se bloquea:
+      - que en la cartera destino ese código ya venga de otra fuente (el cliente tendría dos valores);
+      - que el código existente no sea un dato de lista (no se puede llenar un rango, fecha o columna fija);
+      - una abreviatura de otro código;
+      - que otro segmento vigente ya llene ese código en la misma cartera (o una carga antigua de toda la entidad).
+    """
     errores = []
+    destino = list(carteras or ([d.id_cartera] if d.id_cartera is not None else []))
     for c in d.columnas:
-        existe = conn.execute(text("SELECT Origen, Fuente FROM score.Campo WHERE Codigo = :c"), {"c": c.campo}).first()
+        existe = conn.execute(text("SELECT Origen, Fuente, TipoFiltro FROM score.Campo WHERE Codigo = :c"),
+                              {"c": c.campo}).first()
         if existe and not str(existe[1] or "").startswith("score.SegmentoCliente"):
-            errores.append(f"{c.campo} ya existe en el generador con otro origen ({existe[1]}): usa otro código.")
+            if str(existe[0]) != "DATO" or str(existe[2]) != "LISTA":
+                errores.append(f"{c.campo} ya existe en el generador como {existe[0]}/{existe[2]} y no se puede llenar "
+                               "desde un archivo: usa otro código.")
+            elif destino:
+                marcas = ", ".join(f":k{i}" for i in range(len(destino)))
+                propias = conn.execute(text(f"""
+                    SELECT IdCartera, Tabla FROM score.CampoCartera
+                    WHERE Campo = :c AND IdCartera IN ({marcas}) AND Tabla <> N'score.SegmentoCliente'
+                    ORDER BY IdCartera"""), {"c": c.campo, **{f"k{i}": v for i, v in enumerate(destino)}}).fetchall()
+                for idcartera, tabla in propias:
+                    errores.append(f"En la cartera {idcartera}, {c.campo} ya sale de {tabla}: el cliente tendría dos "
+                                   "valores. Usa otro código para esta cartera.")
         otra = conn.execute(text("""
             SELECT TOP 1 Codigo FROM score.Campo WHERE Abreviatura = :a AND Codigo <> :c"""),
             {"a": c.abreviatura, "c": c.campo}).scalar()
         if otra:
             errores.append(f"La abreviatura {c.abreviatura} ya la usa {otra}: elige otra (va en el nombre del archivo).")
-        otro_segmento = conn.execute(text("""
-            SELECT TOP 1 k.Segmento FROM score.SegmentoCarga AS k
-            INNER JOIN score.SegmentoCliente AS s ON s.IdCarga = k.IdCarga
-            WHERE k.Estado = 'VIGENTE' AND k.IdEntidad = :e AND s.Campo = :c AND k.Segmento <> :s"""),
-            {"e": id_entidad, "c": c.campo, "s": d.segmento}).scalar()
-        if otro_segmento:
-            errores.append(f"{c.campo} ya lo llena el segmento vigente \"{otro_segmento}\": usa otro código o el mismo nombre de segmento.")
+        otro = conn.execute(text("""
+            SELECT TOP 1 k.IdCarga, k.Segmento, k.IdCartera FROM score.SegmentoCarga AS k
+            WHERE k.Estado = 'VIGENTE' AND k.IdEntidad = :e
+              AND EXISTS (SELECT 1 FROM score.SegmentoCliente AS s WHERE s.IdCarga = k.IdCarga AND s.Campo = :c)
+              AND (k.IdCartera IS NULL OR :cart IS NULL OR k.IdCartera = :cart)
+              AND NOT (k.Segmento = :s AND ((k.IdCartera IS NULL AND :cart IS NULL) OR k.IdCartera = :cart))
+            ORDER BY k.IdCarga DESC"""),
+            {"e": id_entidad, "c": c.campo, "s": d.segmento, "cart": d.id_cartera}).first()
+        if otro:
+            donde = f"la cartera {otro[2]}" if otro[2] is not None else f"toda la entidad {d.entidad} (carga antigua)"
+            errores.append(f"{c.campo} ya lo llena la carga {otro[0]} \"{otro[1]}\", vigente para {donde}. "
+                           "Usa el mismo nombre de segmento para reemplazarla, otro código, o anula esa carga.")
     return errores
+
+
+def campos_compartidos(conn, d: DefinicionCarga) -> List[Dict[str, Any]]:
+    """Códigos que ya existen con otro origen: se reutiliza el filtro (y su nombre en el generador) del catálogo."""
+    salida = []
+    for c in d.columnas:
+        f = conn.execute(text("SELECT Etiqueta, Abreviatura, Fuente FROM score.Campo WHERE Codigo = :c"),
+                         {"c": c.campo}).first()
+        if f and not str(f[2] or "").startswith("score.SegmentoCliente"):
+            salida.append({"campo": c.campo, "etiqueta": f[0], "abreviatura": f[1]})
+    return salida
 
 
 def listar_entidades(conn) -> List[Dict[str, Any]]:
@@ -518,18 +575,36 @@ def listar_entidades(conn) -> List[Dict[str, Any]]:
                                           "codigo_banco": bool(traduccion)})
         if idcartera is not None:
             e["carteras"].append(int(idcartera))
+    nombres = nombres_cartera()
+    for e in salida.values():
+        e["carteras_detalle"] = [{"id": c, "nombre": nombres.get(c, f"CARTERA {c}")} for c in e["carteras"]]
     return list(salida.values())
+
+
+def nombres_cartera() -> Dict[int, str]:
+    try:   # import diferido: este módulo también lo usa tools/cargar_segmentos.py
+        from app.services.generador_bases_service import NOMBRES_CARTERA
+        return dict(NOMBRES_CARTERA)
+    except Exception:
+        return {}
 
 
 def listar_cargas(conn, limite: int = 100) -> List[Dict[str, Any]]:
     filas = conn.execute(text("""
-        SELECT TOP (:n) k.IdCarga, e.Codigo AS Entidad, k.Fuente, k.Segmento, k.Periodo, k.Archivo, k.ColumnaClave,
+        SELECT TOP (:n) k.IdCarga, e.Codigo AS Entidad, k.IdCartera, k.Fuente, k.Segmento, k.Periodo, k.Archivo, k.ColumnaClave,
                k.TipoClave, k.FilasArchivo, k.ClientesCargados, k.CodigosSinCruce, k.Estado, k.Usuario, k.FechaCarga,
                (SELECT COUNT(DISTINCT s.Campo) FROM score.SegmentoCliente AS s WHERE s.IdCarga = k.IdCarga) AS Campos
         FROM score.SegmentoCarga AS k
         LEFT JOIN ControlCobranza.bl.Entidad AS e ON e.IdEntidad = k.IdEntidad
         ORDER BY k.IdCarga DESC"""), {"n": max(1, min(int(limite), 500))}).mappings().all()
-    return [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items()} for f in filas]
+    nombres = nombres_cartera()
+    salida = []
+    for f in filas:
+        fila = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items()}
+        fila["Cartera"] = (f"{fila['IdCartera']} - {nombres.get(int(fila['IdCartera']), 'CARTERA')}"
+                           if fila.get("IdCartera") is not None else "Toda la entidad")
+        salida.append(fila)
+    return salida
 
 
 def anular_carga(conn, id_carga: int) -> bool:

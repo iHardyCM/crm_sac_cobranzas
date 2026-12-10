@@ -155,37 +155,44 @@
                 { key: "inicio", label: "Inicio", href: "home.html", icon: iconHome() }
             ]
         },
+        // Agrupado por quién lo usa (Hardy, 10/12/2026): el día del asesor, el seguimiento del equipo, las campañas y
+        // las cargas. Search es una carga más. El inicio (home.js, GRUPOS_HOME) usa los mismos grupos y orden.
         {
-            title: "Operación",
+            title: "Mi día",
             items: [
                 { key: "clientes", label: "Radar Compartamos", href: "compartamos.html", icon: iconRadar() },
                 { key: "compromisos", label: "Mis compromisos", href: "compromisos.html", icon: iconCompromisos() },
-                { key: "gestiones", label: "Compromisos del equipo", href: "supervisor.html", icon: iconUsers() },
-                { key: "ritmo_meta", label: "Ritmo Meta", href: "ritmo_meta.html", icon: iconMetas() },
-                { key: "pdp_hoy", label: "Promesas Hoy", href: getPdpHoyHref(), icon: iconPdpHoy() },
-                { key: "telefonos", label: "Validación de Teléfonos", href: "telefonos.html", icon: iconPhone() },
-                { key: "respuestas_mowa", label: "Respuestas SMS", href: "respuestas_mowa.html", icon: iconMegaphone() },
-                { key: "search", label: "Search", href: "search.html", icon: iconDocumento() },
-                { key: "generador_bases", label: "Generador de bases", href: "score_telefonico.html", icon: iconMegaphone() },
-                { key: "zonas", label: "Zonas restringidas", href: "zonas.html", icon: iconMapa() },
-                { key: "documentos", label: "Documentos", href: "documentos.html", icon: iconDocumento() },
+                { key: "pdp_hoy", label: "Promesas Hoy", href: getPdpHoyHref(), icon: iconPdpHoy() }
             ]
         },
         {
-            title: "Control Gerencial",
+            title: "Equipo y metas",
             items: [
-                { key: "corporativo", label: "Panel Corporativo", href: "corporativo.html", icon: iconBars() },
+                { key: "gestiones", label: "Compromisos del equipo", href: "supervisor.html", icon: iconUsers() },
+                { key: "ritmo_meta", label: "Ritmo Meta", href: "ritmo_meta.html", icon: iconMetas() },
                 { key: "metas", label: "Seguimiento de Metas", href: "metas.html", icon: iconMetas() },
+                { key: "corporativo", label: "Panel Corporativo", href: "corporativo.html", icon: iconBars() },
                 { key: "control_horario", label: "Gestion y Recupero", href: "control_horario.html", icon: iconClock() }
             ]
         },
         {
-            title: "Importaciones",
+            title: "Campañas",
+            items: [
+                { key: "generador_bases", label: "Generador de bases", href: "score_telefonico.html", icon: iconMegaphone() },
+                { key: "respuestas_mowa", label: "Respuestas SMS", href: "respuestas_mowa.html", icon: iconMegaphone() },
+                { key: "telefonos", label: "Validación de Teléfonos", href: "telefonos.html", icon: iconPhone() },
+                { key: "zonas", label: "Zonas restringidas", href: "zonas.html", icon: iconMapa() }
+            ]
+        },
+        {
+            title: "Cargas y documentos",
             items: [
                 { key: "importacion", label: "Importacion de Cartera", href: "importacion.html", icon: iconUpload() },
                 { key: "pagos", label: "Pagos del Negocio", href: "pagos.html", icon: iconWallet() },
                 { key: "canales", label: "Canales Alternos", href: "canales.html", icon: iconMegaphone() },
-                { key: "segmentos", label: "Segmentos del banco", href: "segmentos.html", icon: iconUpload() }
+                { key: "segmentos", label: "Segmentos del banco", href: "segmentos.html", icon: iconUpload() },
+                { key: "search", label: "Search", href: "search.html", icon: iconDocumento() },
+                { key: "documentos", label: "Documentos", href: "documentos.html", icon: iconDocumento() }
             ]
         },
         {

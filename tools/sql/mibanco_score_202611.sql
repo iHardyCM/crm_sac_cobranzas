@@ -1,0 +1,222 @@
+﻿/* =====================================================================================
+   MIBANCO CASTIGO 112 · NOVIEMBRE 2026 · ¿DE QUÉ TRAMO DEL SCORE VINO EL CONTACTO QUE PAGÓ? · 06/12/2026 · SOLO LECTURA
+   Ejecutar en la instancia del CRM (CobAuto, SISCOB, MiBanco_Cobranzas).
+   Recomendado: Resultados a archivo (Ctrl+Shift+F) → tools\salidas\resultado_mibanco_score_202611.txt
+
+   Para cada cliente con pago en el cierre oficial de Mibanco (136 préstamos, copiados abajo) toma su ÚLTIMA gestión
+   humana CEF de noviembre en la 112 (siscob.dbo.gestion) y el tramo del score de ese teléfono el mismo día
+   (score.TelefonoScore; si ese día no hay score, el último anterior). Lo mismo para todos los clientes con CEF del mes,
+   para comparar. El score se publicó el 14/11: los contactos anteriores quedan como "ANTES DEL SCORE".
+   CEF = Indicador.TipoContacto 'CEF' o, sin tipo, gestion.TipoContacto = 1 (misma regla del score).
+   ===================================================================================== */
+USE CobAuto;
+SET NOCOUNT ON;
+
+DECLARE @Inicio date = '2026-11-01', @Fin date = '2026-12-01', @PrimerScore date = '2026-11-14';
+DECLARE @Corte date = (SELECT MAX(FECHA_CORTE) FROM MiBanco_Cobranzas.dbo.MB_CASTIGO_CORTE_PUBLICADO WHERE PERIODO = 202611 AND ID_CARTERA = 112);
+
+IF OBJECT_ID('tempdb..#Cierre') IS NOT NULL DROP TABLE #Cierre;
+CREATE TABLE #Cierre (OPERACION decimal(20,0) NOT NULL PRIMARY KEY, MONTO_REC decimal(18,2) NOT NULL);
+INSERT INTO #Cierre (OPERACION, MONTO_REC) VALUES
+(126157393,282.00),
+(121861776,200.00),
+(125199334,84.60),
+(124964312,350.00),
+(119469941,180.00),
+(123132737,238.00),
+(121100961,1999.95),
+(114610484,1099.95),
+(125038691,103.00),
+(119205955,800.00),
+(120767069,499.00),
+(117240909,435.00),
+(110767186,1599.95),
+(124691064,1299.95),
+(112004325,2249.90),
+(116259813,1999.95),
+(120878104,436.00),
+(126789776,100.00),
+(123222550,1567.95),
+(125073446,56.00),
+(119374287,631.00),
+(118614572,150.00),
+(128917256,6999.70),
+(118582887,1180.95),
+(123500535,50.00),
+(121849087,25.00),
+(124193085,155.00),
+(120500326,300.00),
+(123533392,200.00),
+(124856675,200.00),
+(117630950,2999.90),
+(116769829,560.00),
+(122067461,4999.80),
+(126712702,200.00),
+(123229086,60.00),
+(124062972,100.00),
+(121266909,100.00),
+(122722851,100.00),
+(106730736,1000.00),
+(123480199,250.00),
+(123881932,300.00),
+(124109660,76.00),
+(111095462,372.00),
+(126793061,900.00),
+(119157597,70.00),
+(125552756,500.00),
+(118970415,500.00),
+(123839809,407.00),
+(126902333,4999.80),
+(124253239,800.00),
+(122313068,269.00),
+(124417703,438.00),
+(122400919,377.00),
+(120110764,306.00),
+(119377198,152.50),
+(117017541,100.00),
+(116839718,100.00),
+(120945963,996.00),
+(129394483,2499.90),
+(116501395,780.00),
+(111628895,320.00),
+(124978770,250.00),
+(117994937,1181.95),
+(125963452,1499.95),
+(124868923,2999.90),
+(121920558,1000.00),
+(125695850,1239.95),
+(106257919,1239.95),
+(122550998,353.00),
+(124281899,500.00),
+(117137546,3386.85),
+(124451139,300.00),
+(127643392,325.00),
+(125203604,110.00),
+(124886221,1961.95),
+(121148811,730.00),
+(121206242,78.50),
+(118417428,2299.90),
+(125682431,1000.00),
+(126499096,3999.85),
+(124630048,1381.45),
+(117375207,1199.95),
+(120874200,4999.80),
+(116601240,1499.95),
+(117360881,300.00),
+(124173283,200.00),
+(124073012,280.00),
+(125622041,300.00),
+(124348855,100.00),
+(121934450,100.00),
+(121380929,960.00),
+(116414660,366.00),
+(118042587,800.00),
+(123273664,1000.95),
+(113150754,150.00),
+(120928130,400.00),
+(123563195,600.00),
+(125516757,600.00),
+(121818756,650.00),
+(125470576,2499.90),
+(117265272,771.00),
+(110474589,3999.85),
+(113195190,700.00),
+(126452006,100.00),
+(120230773,857.00),
+(123806665,10.00),
+(124640200,50.00),
+(121832883,650.00),
+(126260330,100.00),
+(122448235,3100.85),
+(120838376,617.00),
+(122354292,1999.95),
+(124236980,1615.95),
+(124522501,100.00),
+(126043762,1826.95),
+(119957711,140.00),
+(123914004,300.00),
+(111067101,4999.80),
+(117964080,176.00),
+(120016072,560.00),
+(121223279,2186.90),
+(126012323,272.00),
+(115612887,668.00),
+(113249206,1831.95),
+(125762624,1460.00),
+(122726849,1200.95),
+(111394850,1000.00),
+(118233937,282.00),
+(118432086,990.00),
+(119399015,413.00),
+(119519626,90.00),
+(122173484,150.00),
+(126104596,2006.90),
+(116444960,4999.80),
+(124069961,160.00),
+(117950443,1000.00);
+
+-- Clientes con pago y su recaudo
+IF OBJECT_ID('tempdb..#Pago') IS NOT NULL DROP TABLE #Pago;
+SELECT CAST(p.DNI AS varchar(20)) AS DNI, SUM(k.MONTO_REC) AS RECAUDO, COUNT(*) AS PRESTAMOS
+INTO #Pago
+FROM #Cierre k
+JOIN MiBanco_Cobranzas.dbo.MB_CASTIGO_PRESTAMO_CORTE p ON p.OPERACION = k.OPERACION AND p.FECHA_CORTE = @Corte
+GROUP BY p.DNI;
+
+-- Gestiones humanas CEF de noviembre en la 112, con teléfono
+IF OBJECT_ID('tempdb..#Cef') IS NOT NULL DROP TABLE #Cef;
+SELECT CAST(CASE WHEN z.D0 NOT LIKE '%[^0-9]%' AND LEN(z.D0) < 8 THEN RIGHT('00000000' + z.D0, 8) ELSE z.D0 END AS varchar(20)) AS DNI,
+       CONVERT(char(9), g.telefono) AS TELEFONO, CAST(g.Fecha AS date) AS FECHA, g.IdGestion
+INTO #Cef
+FROM siscob.dbo.gestion g WITH (NOLOCK)
+LEFT JOIN siscob.dbo.Cliente c WITH (NOLOCK) ON c.IdCliente = g.IdCliente
+LEFT JOIN siscob.dbo.Indicador i WITH (NOLOCK) ON i.IdIndicador = g.IdIndicador
+CROSS APPLY (SELECT LTRIM(RTRIM(ISNULL(COALESCE(NULLIF(LTRIM(RTRIM(g.DNI)), ''), c.Dni), ''))) AS D0) z
+WHERE g.idCartera = 112 AND g.Fecha >= @Inicio AND g.Fecha < @Fin
+  AND (LTRIM(RTRIM(i.TipoContacto)) = 'CEF' OR (i.TipoContacto IS NULL AND g.TipoContacto = 1));
+
+-- Última CEF del mes por cliente y tramo del score de ese teléfono
+IF OBJECT_ID('tempdb..#U') IS NOT NULL DROP TABLE #U;
+SELECT u.DNI, u.TELEFONO, u.FECHA,
+       CAST(CASE WHEN u.FECHA < @PrimerScore THEN 'ANTES DEL SCORE'
+                 WHEN u.TELEFONO NOT LIKE '9[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' THEN 'FIJO / NO CELULAR'
+                 ELSE ISNULL(s.Tramo, 'SIN SCORE') END AS varchar(20)) AS TRAMO_SCORE
+INTO #U
+FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY DNI ORDER BY FECHA DESC, IdGestion DESC) AS RN FROM #Cef) u
+OUTER APPLY (SELECT TOP (1) t.Tramo FROM score.TelefonoScore t
+             WHERE t.IdCartera = 112 AND t.Telefono = u.TELEFONO COLLATE DATABASE_DEFAULT AND t.FechaCorte <= u.FECHA AND t.FechaCorte >= @PrimerScore
+             ORDER BY t.FechaCorte DESC) s
+WHERE u.RN = 1;
+
+-- Control
+SELECT (SELECT COUNT(*) FROM #Pago) AS ClientesConPago, (SELECT SUM(RECAUDO) FROM #Pago) AS Recaudo,
+       (SELECT COUNT(*) FROM #Pago p WHERE EXISTS (SELECT 1 FROM #U u WHERE u.DNI COLLATE DATABASE_DEFAULT = p.DNI COLLATE DATABASE_DEFAULT)) AS ClientesConPagoYCef,
+       (SELECT COUNT(*) FROM #U) AS ClientesConCefSiscob;
+
+-- 1. Recaudo por tramo del score del teléfono del último contacto
+SELECT ISNULL(u.TRAMO_SCORE, 'SIN CEF EN SISCOB') AS TRAMO_SCORE, COUNT(*) AS CLIENTES_CON_PAGO,
+       SUM(p.RECAUDO) AS RECAUDO, CAST(100.0 * SUM(p.RECAUDO) / SUM(SUM(p.RECAUDO)) OVER () AS decimal(6,2)) AS PCT_RECAUDO
+FROM #Pago p LEFT JOIN #U u ON u.DNI COLLATE DATABASE_DEFAULT = p.DNI COLLATE DATABASE_DEFAULT
+GROUP BY ISNULL(u.TRAMO_SCORE, 'SIN CEF EN SISCOB') ORDER BY 1;
+
+-- 2. Lo mismo solo con contactos desde que existe el score (14/11 en adelante)
+SELECT u.TRAMO_SCORE, COUNT(*) AS CLIENTES_CON_PAGO, SUM(p.RECAUDO) AS RECAUDO,
+       CAST(100.0 * SUM(p.RECAUDO) / SUM(SUM(p.RECAUDO)) OVER () AS decimal(6,2)) AS PCT_RECAUDO
+FROM #Pago p JOIN #U u ON u.DNI COLLATE DATABASE_DEFAULT = p.DNI COLLATE DATABASE_DEFAULT
+WHERE u.FECHA >= @PrimerScore
+GROUP BY u.TRAMO_SCORE ORDER BY 1;
+
+-- 3. Comparación: todos los clientes con CEF desde el 14/11 por tramo (cuánto del contacto viene de cada tramo)
+SELECT u.TRAMO_SCORE, COUNT(*) AS CLIENTES_CON_CEF,
+       CAST(100.0 * COUNT(*) / SUM(COUNT(*)) OVER () AS decimal(6,2)) AS PCT_CLIENTES_CEF,
+       SUM(CASE WHEN p.DNI IS NOT NULL THEN 1 ELSE 0 END) AS CON_PAGO,
+       CAST(100.0 * SUM(CASE WHEN p.DNI IS NOT NULL THEN 1 ELSE 0 END) / COUNT(*) AS decimal(6,2)) AS PCT_PAGO
+FROM #U u LEFT JOIN #Pago p ON p.DNI COLLATE DATABASE_DEFAULT = u.DNI COLLATE DATABASE_DEFAULT
+WHERE u.FECHA >= @PrimerScore
+GROUP BY u.TRAMO_SCORE ORDER BY 1;
+
+-- 4. Peso de cada tramo en el score de la 112 (teléfonos, un día de referencia: 20/11)
+SELECT Tramo, COUNT(*) AS TELEFONOS, CAST(100.0 * COUNT(*) / SUM(COUNT(*)) OVER () AS decimal(6,2)) AS PCT_TELEFONOS
+FROM score.TelefonoScore
+WHERE IdCartera = 112 AND FechaCorte = (SELECT MIN(FechaCorte) FROM score.TelefonoScore WHERE IdCartera = 112 AND FechaCorte >= '2026-11-20')
+GROUP BY Tramo ORDER BY Tramo;

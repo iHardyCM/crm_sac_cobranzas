@@ -321,3 +321,96 @@ def test_carga_guardada_antes_del_cambio_se_ubica_por_sus_archivos(tmp_path, mon
         "confirmado": "2026-12-05T18:28:00-05:00"}), encoding="utf-8")
     assert imp.tokens_telefonos("HCRUZ") == {(202612, "Busqueda_1.xlsx + Busqueda_2.xlsx"): "a" * 24}
 
+
+# ---------------------------------------------------------------- SBS DETALLE (Hardy, 09/12/2026)
+class _LecturaSbs:
+    def __init__(self, df): self.df = df
+    def tabla(self, nombre): return self.df if nombre == "sbs_detalle" else pd.DataFrame()
+
+
+class _ResSbs:
+    def __init__(self, escalar=None, n=1): self._e = escalar; self.rowcount = n
+    def scalar(self): return self._e
+
+
+class _EngineSbs:
+    def __init__(self, instalada): self.log = []; self.instalada = instalada
+
+    def begin(self):
+        motor = self
+
+        class Conn:
+            def execute(self, sql, params=None):
+                motor.log.append((str(sql), params))
+                if "OBJECT_ID" in str(sql):
+                    return _ResSbs(1 if motor.instalada else 0)
+                return _ResSbs(n=len(params) if isinstance(params, list) else 2)
+
+        class Ctx:
+            def __enter__(s): return Conn()
+            def __exit__(s, *a): return False
+        return Ctx()
+
+
+def _df_sbs():
+    return pd.DataFrame([
+        {"dni": "1234567", "periodo": "202610", "entidad": "BANCO X", "tipo_credito": "CONSUMO", "condicion": "0",
+         "monto": 1500.5, "dias_atraso": 0.0},
+        {"dni": None, "periodo": "202610", "entidad": "SIN DNI", "tipo_credito": None, "condicion": None,
+         "monto": None, "dias_atraso": None},
+    ])
+
+
+def test_detalle_sbs_completa_el_documento_y_descarta_sin_dni():
+    d = imp.detalle_sbs(_LecturaSbs(_df_sbs()))
+    assert list(d["DOCUMENTO"]) == ["01234567"]
+    assert list(d.columns) == ["DOCUMENTO", *imp.COLUMNAS_SBS]
+    assert imp.detalle_sbs(None).empty
+
+
+def test_insertar_sbs_sin_tabla_avisa_y_no_escribe():
+    eng = _EngineSbs(instalada=False)
+    filas, aviso = imp._insertar_sbs(imp.detalle_sbs(_LecturaSbs(_df_sbs())), 202612, eng)
+    assert filas is None and "fase25" in aviso
+    assert not any("INSERT INTO score.DatoComplementarioSbsDetalle" in s for s, _ in eng.log)
+
+
+def test_insertar_sbs_reemplaza_por_dni_del_periodo():
+    eng = _EngineSbs(instalada=True)
+    filas, aviso = imp._insertar_sbs(imp.detalle_sbs(_LecturaSbs(_df_sbs())), 202612, eng)
+    assert aviso is None and filas == 2
+    sqls = [s for s, _ in eng.log]
+    assert any(s.startswith("DELETE s FROM score.DatoComplementarioSbsDetalle") for s in sqls)
+    registros = next(p for s, p in eng.log if s.startswith("INSERT INTO #sbs"))
+    assert registros[0]["DOCUMENTO"] == "01234567" and registros[0]["dias_atraso"] == "0" and registros[0]["monto"] == "1500.50"
+
+
+def test_registros_sbs_todo_texto_para_fast_executemany():
+    df = pd.DataFrame([
+        {"DOCUMENTO": "00000947", "periodo": "202609", "entidad": "BANCO X", "tipo_credito": None, "condicion": "DEF",
+         "monto": None, "dias_atraso": None},
+        {"DOCUMENTO": "00004009", "periodo": "202609", "entidad": "BANCO Y", "tipo_credito": "CONSUMO", "condicion": "NOR",
+         "monto": 1388.349999, "dias_atraso": 41.0},
+    ])
+    r = imp._registros_sbs(df)
+    assert r[0]["monto"] is None and r[0]["dias_atraso"] is None and r[0]["tipo_credito"] is None
+    assert r[1]["monto"] == "1388.35" and r[1]["dias_atraso"] == "41"
+    assert all(isinstance(v, str) for v in r[1].values())
+
+
+def test_reprocesar_sbs_guardadas_en_orden_de_confirmacion(tmp_path, monkeypatch):
+    import json as _json
+    monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
+    for nombre, confirmado in (("b", "2026-12-09T19:15:00-05:00"), ("a", "2026-12-09T18:56:00-05:00"), ("c", None)):
+        carpeta = tmp_path / nombre
+        carpeta.mkdir()
+        (carpeta / "meta.json").write_text(_json.dumps({"codmes": 202612, "confirmado": confirmado, "archivos": ["x"]}))
+        imp.detalle_sbs(_LecturaSbs(_df_sbs())).to_pickle(carpeta / "sbs_detalle.pkl")
+    r = imp.reprocesar_sbs_guardadas(_EngineSbs(instalada=True))
+    assert [x["Carga"] for x in r] == ["a", "b"]                       # la sin confirmar no entra
+    assert all(x["Filas"] == 2 and x["Aviso"] is None for x in r)
+
+
+def test_insertar_sbs_vacio_no_toca_la_base():
+    eng = _EngineSbs(instalada=True)
+    assert imp._insertar_sbs(pd.DataFrame(), 202612, eng) == (0, None) and eng.log == []

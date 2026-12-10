@@ -42,6 +42,8 @@
 .se-tile b{font-size:22px}.se-tile small{color:#697b8f;font-size:11px}.se-tile.alerta{background:#fff6e6;border-color:#f0c97a}.se-tile.alerta b{color:#9a5b00}
 .se-alerta{background:#fff6e6;color:#7a4a00!important;border-radius:8px;padding:9px 12px;margin:6px 0!important}.se-alerta.fuerte{background:#fff0ef;color:#9b2923!important}
 .se-dos{display:grid;grid-template-columns:1fr 1.3fr;gap:20px}
+/* Hijos de la rejilla sin ancho mínimo: la tabla de cruce (4 columnas sin salto) se desplaza dentro de su caja en vez de ensanchar la página (Hardy, 09/12/2026). */
+.se-dos>*{min-width:0}
 .se-barras{display:grid;gap:8px}.se-barra-fila{display:grid;grid-template-columns:190px 1fr 70px;gap:10px;align-items:center;font-size:13px}.se-barra-fila b{text-align:right}
 .se-avisos{margin-top:12px;color:#51647a}.se-avisos summary{cursor:pointer;font-weight:600}
 .se-bloque{border-top:1px solid #e5ecf2;margin-top:16px;padding-top:4px}

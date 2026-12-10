@@ -336,10 +336,13 @@ async function seGuardar() {
         se("resultado").hidden = false;
         se("resultadoResumen").textContent = `${seNum(r.Dni)} DNI guardados · ${seNum(r.Insertados)} insertados · `
             + `${seNum(r.Reemplazados)} reemplazados · ${periodoTexto(r.Codmes)}`
-            + (r.Carteras ? ` · referencia ${r.Carteras}` : "");
+            + (r.Carteras ? ` · referencia ${r.Carteras}` : "")
+            + (r.SbsDetalle ? ` · ${seNum(r.SbsDetalle)} deudas por entidad` : "");
         sePintarTelefonos("resultadoTelefonos", "opcionesTelefonosResultado", p.Token,
                           r.Telefonos || p.Telefonos, p.TelefonosDescartados);
-        seMensaje("");
+        // El detalle SBS se guarda aparte: si falla, la carga igual queda guardada y aquí se avisa (Hardy, 10/12/2026).
+        const avisoSbs = (r.Avisos || []).filter(a => a.includes("SBS")).join(" ");
+        seMensaje(avisoSbs, !!avisoSbs);
         seSondearAplicacion();
         await seCargarLista();
     } catch (error) { seError(error); }

@@ -103,11 +103,29 @@ class EstadoCuentaTest(unittest.TestCase):
         self.assertEqual(primera["total"], primera["capital"])
 
     def test_06_carga_incompleta(self):
+        # Corte 08/11; cuotas 7-9 en la carga (15/08, 15/09, 15/10). La N.° 10 proyectada vence el 15/11: aún no
+        # vence y contradice las 5 vencidas, así que la última fila queda sin simulación; las anteriores sí.
         ec = construir_estado_cuenta(OPERACION, [sac(vencidas=5, capital_vencido=1689.09)], asignacion())
         self.assertFalse(ec["conciliacion"]["completo"])
-        self.assertFalse(ec["simulacion_disponible"])
-        self.assertEqual(ec["simulacion_motivo"], "Faltan cuotas vencidas en la carga.")
+        self.assertTrue(ec["simulacion_disponible"])
+        self.assertEqual([c["queda_con_dias"] for c in ec["cuotas"]], [54, 24, None])
+        self.assertIn("no cuadra", ec["simulacion_motivo"])
         self.assertTrue(any("3 de 5" in a for a in ec["advertencias"]))
+
+    def test_06b_carga_incompleta_proyecta_la_siguiente(self):
+        # Caso Hardy 09/12: N.° 2 vence 20/07 con 140 días; la carga trae 2-4 y faltan la 5 y la 6.
+        fila = sac(ult=2, venc=20260720, hoy=140, vencidas=5, capital_vencido=9000.0)
+        ec = construir_estado_cuenta(OPERACION, [fila], asignacion())
+        self.assertEqual([c["dias_vencida"] for c in ec["cuotas"]], [140, 109, 78])
+        self.assertEqual([c["queda_con_dias"] for c in ec["cuotas"]], [109, 78, 48])   # N.° 5 proyectada al 20/10
+        self.assertEqual([c["queda_con_estimado"] for c in ec["cuotas"]], [True, True, True])
+        self.assertEqual([c["queda_con_fuera_carga"] for c in ec["cuotas"]], [False, False, True])
+        self.assertIn("Carga incompleta", ec["simulacion_motivo"])
+
+    def test_06c_sin_numero_de_vencidas_no_se_estima_la_ultima(self):
+        fila = sac(vencidas=None)
+        ec = construir_estado_cuenta({**OPERACION, "cuotas_vencidas": None}, [fila], asignacion())
+        self.assertEqual([c["queda_con_dias"] for c in ec["cuotas"]], [54, 24, None])
 
     def test_07_conciliacion_de_capital_sin_ajustar(self):
         ec = construir_estado_cuenta(OPERACION, [sac(capital_vencido=1300.00)], asignacion())
@@ -197,6 +215,14 @@ class EstadoCuentaTest(unittest.TestCase):
         self.assertTrue(segunda["por_vencer"])
         self.assertIsNone(segunda["dias_vencida"])
         self.assertEqual(ec["cuotas"][0]["queda_con_dias"], 0)
+
+    def test_18b_fechas_numericas_de_la_asignacion(self):
+        # FecDesemb / FecUltPago llegan como número: 20260302.0 (Hardy, 09/12/2026).
+        self.assertEqual(crm.fecha_iso(20260302.0), "2026-03-02")
+        self.assertEqual(crm.fecha_iso("20260710.0"), "2026-07-10")
+        self.assertEqual(crm.fecha_iso("20260710"), "2026-07-10")
+        self.assertEqual(crm.fecha_iso("12.0"), "12.0")
+        self.assertEqual(crm.a_fecha("20260710.0").isoformat(), "2026-07-10")
 
     def test_19_sumar_meses_fin_de_mes(self):
         from datetime import date
