@@ -92,3 +92,27 @@ def test_sin_condiciones_no_consulta_nada(monkeypatch):
     monkeypatch.setattr(svc, "engine_siscob", motor)
     assert svc.asegurar_condiciones(_consulta({"ENVIADO_HOY": "QUITAR"}), {}) is True
     assert motor.sql == []
+
+
+def test_condicion_lenta_se_corta_y_lo_dice(monkeypatch):
+    """10/12/2026: una condición que pasa del tope se cancela (no queda una sesión pegada) y la pantalla lo dice."""
+    import pytest
+    motor = _Motor()
+    original = motor._conn
+
+    @contextmanager
+    def lento():
+        with original() as c:
+            ejecutar = c.execute
+
+            def execute(sql, params=None):
+                if str(sql).startswith("INSERT INTO #cond_dia"):
+                    raise RuntimeError("[HYT00] [Microsoft][ODBC Driver 17 for SQL Server]Query timeout expired")
+                return ejecutar(sql, params)
+            c.execute = execute
+            yield c
+    motor.begin = lento
+    monkeypatch.setattr(svc, "engine_siscob", motor)
+    with pytest.raises(r.RecetaInvalida) as e:
+        svc.asegurar_condiciones(_consulta({"TELEFONO_NUEVO_MES": "QUITAR"}), {})
+    assert "Teléfono nuevo en el mes" in str(e.value) and str(svc.SEGUNDOS_MAX_CONDICION) in str(e.value)

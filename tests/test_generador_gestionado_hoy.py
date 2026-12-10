@@ -12,7 +12,7 @@ def test_gestionado_hoy_en_el_catalogo_y_en_la_foto():
 
 def test_gestionado_hoy_cuenta_cualquier_tipificacion_del_asesor():
     sql = r.sql_refrescar_condicion("GESTIONADO_HOY", 133)
-    assert sql[0] == "DELETE FROM score.CondicionDia WHERE Codigo = N'GESTIONADO_HOY' AND IdCartera = 133;"
+    assert sql[2] == "DELETE FROM score.CondicionDia WHERE Codigo = N'GESTIONADO_HOY' AND IdCartera = 133;"
     cuerpo = sql[1]
     assert "siscob.dbo.gestion AS g" in cuerpo and "g.idCartera IN (133)" in cuerpo
     assert "g.Fecha >= :hoy AND g.Fecha < :manana" in cuerpo

@@ -96,6 +96,10 @@ MODOS_CONDICION = ("QUITAR", "SOLO", "INDIFERENTE")
 # ENVIADO_HOY lee score.Base (local y barato) y depende del canal: sigue en vivo.
 SEGUNDOS_CACHE_CONDICIONES = 120
 CONDICIONES_CACHE = frozenset(c for c in CONDICIONES if c != "ENVIADO_HOY")
+# 10/12/2026: «nuevos del mes» comparan el universo con el historial y solo cambian cuando cambia el universo
+# (armado diario o «Actualizar cartera»). Con la vigencia de 2 minutos se recalculaban a cada rato con varios
+# supervisores a la vez. Su foto vale todo el día; «Actualizar cartera» la invalida (ver el servicio).
+CONDICIONES_DEL_DIA = frozenset({"CLIENTE_NUEVO_MES", "TELEFONO_NUEVO_MES"})
 
 
 class RecetaInvalida(ValueError):
@@ -433,6 +437,9 @@ _SQL_CONDICION = {
     WHERE cl.IdCartera IN ({carteras}) AND cp.FechaPago >= :hoy AND cp.FechaPago < :manana
       AND UPPER(LTRIM(RTRIM(cp.Pagado))) IN ('SI', 'S'))""",
     # Nuevos del mes: universo actual sin historial que se cruce con el mes anterior (ver CONDICIONES).
+    # 10/12/2026: TelefonoUniverso.DNI es NVARCHAR y TelefonoAtributoHist.DNI es VARCHAR. Comparados tal cual,
+    # SQL Server convertía la columna del historial y no podía buscar por su índice: la 133 tardó más de 2 horas
+    # y bloqueaba a las demás carteras. Se convierte el lado del universo (los DNI son dígitos: no se pierde nada).
     "CLIENTE_NUEVO_MES": """c_CLIENTE_NUEVO_MES AS (
     SELECT DISTINCT u.DNI COLLATE DATABASE_DEFAULT AS DNI
     FROM score.TelefonoUniverso AS u
@@ -440,7 +447,7 @@ _SQL_CONDICION = {
       AND EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h0
                   WHERE h0.IdCartera IN ({carteras}) AND h0.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1))
       AND NOT EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h
-                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = u.DNI
+                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = CONVERT(VARCHAR(20), u.DNI)
                         AND h.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)
                         AND (h.Hasta IS NULL OR h.Hasta >= DATEADD(MONTH, -1, DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)))))""",
     "TELEFONO_NUEVO_MES": """c_TELEFONO_NUEVO_MES AS (
@@ -450,7 +457,7 @@ _SQL_CONDICION = {
       AND EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h0
                   WHERE h0.IdCartera IN ({carteras}) AND h0.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1))
       AND NOT EXISTS (SELECT 1 FROM score.TelefonoAtributoHist AS h
-                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = u.DNI AND h.Telefono = u.Telefono
+                      WHERE h.IdCartera IN ({carteras}) AND h.DNI = CONVERT(VARCHAR(20), u.DNI) AND h.Telefono = u.Telefono
                         AND h.Desde < DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)
                         AND (h.Hasta IS NULL OR h.Hasta >= DATEADD(MONTH, -1, DATEFROMPARTS(YEAR(:hoy), MONTH(:hoy), 1)))))""",
     # Por la cartera de cada fila enviada (BaseDetalle): cuenta también lo enviado en una base combinada.
@@ -700,16 +707,25 @@ def condiciones_usadas(c: ConsultaSql) -> List[str]:
 
 def sql_refrescar_condicion(codigo: str, idcartera: int) -> List[str]:
     """Rehace la foto de una condición del día para UNA cartera en score.CondicionDia (parámetros :hoy,
-    :manana). El MERGE del estado lo hace el servicio, con las filas y el tiempo medidos."""
+    :manana). El MERGE del estado lo hace el servicio, con las filas y el tiempo medidos.
+    Orden: leer a #cond_dia (lento, sin tocar la tabla compartida) → DELETE + INSERT desde #cond_dia (rápido)."""
     if codigo not in CONDICIONES_CACHE:
         raise RecetaInvalida(f"La condición {codigo} no se guarda en caché.")
     idc = int(idcartera)
     _, cuerpo = _partes_cte(_SQL_CONDICION[codigo].format(carteras=str(idc)))
     telefono = "x.Telefono" if CONDICIONES[codigo]["nivel"] == "TELEFONO" else "NULL"
+    # 10/12/2026: primero se lee SISCOB a una #tabla y recién después se reemplaza la foto. Antes el DELETE iba
+    # primero y la lectura (lenta en la tarde) se hacía con score.CondicionDia ya bloqueada: con muchas filas el
+    # bloqueo sube a toda la tabla y frenaba las demás carteras ("Otra consulta está actualizando...").
     return [
+        "IF OBJECT_ID('tempdb..#cond_dia') IS NOT NULL DROP TABLE #cond_dia; "
+        "CREATE TABLE #cond_dia (DNI VARCHAR(50) COLLATE DATABASE_DEFAULT NULL, "
+        "Telefono VARCHAR(20) COLLATE DATABASE_DEFAULT NULL);",
+        f"INSERT INTO #cond_dia (DNI, Telefono) SELECT x.DNI, {telefono} FROM ({cuerpo}) AS x;",
         f"DELETE FROM score.CondicionDia WHERE Codigo = N'{codigo}' AND IdCartera = {idc};",
         f"INSERT INTO score.CondicionDia (Codigo, IdCartera, Fecha, DNI, Telefono) "
-        f"SELECT N'{codigo}', {idc}, :hoy, x.DNI, {telefono} FROM ({cuerpo}) AS x;",
+        f"SELECT N'{codigo}', {idc}, :hoy, DNI, Telefono FROM #cond_dia;",
+        "DROP TABLE #cond_dia;",
     ]
 
 
@@ -721,9 +737,14 @@ WHEN MATCHED THEN UPDATE SET Fecha = :hoy, CalculadoEn = SYSDATETIME(), Filas = 
 WHEN NOT MATCHED THEN INSERT (Codigo, IdCartera, Fecha, CalculadoEn, Filas, Ms)
      VALUES (:codigo, :idcartera, :hoy, SYSDATETIME(), :filas, :ms);"""
 
-SQL_CONDICIONES_FRESCAS = """
+SQL_CONDICIONES_FRESCAS = f"""
 SELECT Codigo, IdCartera FROM score.CondicionDiaEstado
-WHERE Fecha = :hoy AND CalculadoEn >= DATEADD(SECOND, -:segundos, SYSDATETIME())"""
+WHERE Fecha = :hoy AND (CalculadoEn >= DATEADD(SECOND, -:segundos, SYSDATETIME())
+                        OR Codigo IN ({", ".join(f"'{c}'" for c in sorted(CONDICIONES_DEL_DIA))}))"""
+
+SQL_INVALIDAR_CONDICIONES_DEL_DIA = f"""
+DELETE FROM score.CondicionDiaEstado
+WHERE IdCartera = :idcartera AND Codigo IN ({", ".join(f"'{c}'" for c in sorted(CONDICIONES_DEL_DIA))})"""
 
 
 def _condiciones_temporales(c: ConsultaSql, desde_cache: bool = False) -> List[str]:

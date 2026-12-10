@@ -36,6 +36,10 @@ TAMANO_PAGINA_MAX = 200
 # Tope por sentencia de la consulta de la pantalla (15/11/2026: una consulta con 16 filtros quedó corriendo y
 # bloqueó el backend). Si se pasa, se corta en SQL Server y la pantalla avisa.
 SEGUNDOS_MAX_CONSULTA = 120
+# Tope para rehacer UNA condición del día de una cartera (10/12/2026: «Teléfono nuevo en el mes» de la 133 corrió
+# más de 2 horas sin tope y dejó sesiones pegadas). Medido: las condiciones normales tardan menos de 1 s. Si se
+# pasa, SQL Server cancela la lectura, la transacción se deshace, se suelta el candado y la pantalla lo dice.
+SEGUNDOS_MAX_CONDICION = 90
 
 
 def _json(valor):
@@ -359,28 +363,54 @@ def asegurar_condiciones(consulta, tiempos: Dict[str, int]) -> bool:
             if (codigo, int(idc)) in frescas:
                 continue
             inicio = time.perf_counter()
-            with engine_siscob.begin() as conn:
-                # Un candado por condición y cartera: si dos usuarios llegan a la vez, el segundo espera y
-                # reutiliza la foto del primero en lugar de volver a leer SISCOB.
-                bloqueo = conn.execute(text(
-                    "SET NOCOUNT ON; DECLARE @r INT; EXEC @r = sp_getapplock @Resource = :recurso, "
-                    "@LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 60000; SELECT @r;"),
-                    {"recurso": f"GB_COND_{codigo}_{int(idc)}"}).scalar()
-                if bloqueo is None or int(bloqueo) < 0:
-                    raise RecetaInvalida("Otra consulta está actualizando las condiciones del día de esta cartera. "
-                                         "Intenta de nuevo en unos segundos.")
-                if (codigo, int(idc)) in _condiciones_frescas(conn, hoy):
-                    continue
-                filas = 0
-                for sql in reglas.sql_refrescar_condicion(codigo, idc):
-                    resultado = _ejecutar(conn, sql, consulta.params)
-                    if sql.startswith("INSERT"):
-                        filas = max(int(resultado.rowcount or 0), 0)
-                ms = int((time.perf_counter() - inicio) * 1000)
-                conn.execute(text(reglas.SQL_ESTADO_CONDICION),
-                             {"codigo": codigo, "idcartera": int(idc), "hoy": hoy, "filas": filas, "ms": ms})
-            tiempos[f"cond_{codigo}_{int(idc)}"] = ms
+            try:
+                ms = _refrescar_condicion(consulta, codigo, int(idc), hoy, inicio)
+            except Exception as exc:
+                if _es_timeout(exc):
+                    etiqueta = reglas.CONDICIONES.get(codigo, {}).get("etiqueta", codigo)
+                    logger.error("Generador: condición %s cartera=%s pasó de %s s y se canceló",
+                                 codigo, idc, SEGUNDOS_MAX_CONDICION)
+                    raise RecetaInvalida(f"«{etiqueta}» tardó más de {SEGUNDOS_MAX_CONDICION} segundos en la cartera "
+                                         f"{int(idc)} y se canceló. Quita ese filtro y avisa a sistemas.")
+                raise
+            if ms is not None:
+                tiempos[f"cond_{codigo}_{int(idc)}"] = ms
     return True
+
+
+def _refrescar_condicion(consulta, codigo: str, idc: int, hoy, inicio: float) -> Optional[int]:
+    """Rehace la foto de una condición para una cartera, con candado y tope de tiempo. None = ya estaba fresca."""
+    with engine_siscob.begin() as conn:
+        dbapi = getattr(getattr(conn, "connection", None), "dbapi_connection", None)
+        try:
+            if dbapi is not None:
+                dbapi.timeout = SEGUNDOS_MAX_CONDICION
+            # Un candado por condición y cartera: si dos usuarios llegan a la vez, el segundo espera y
+            # reutiliza la foto del primero en lugar de volver a leer SISCOB.
+            bloqueo = conn.execute(text(
+                "SET NOCOUNT ON; DECLARE @r INT; EXEC @r = sp_getapplock @Resource = :recurso, "
+                "@LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 60000; SELECT @r;"),
+                {"recurso": f"GB_COND_{codigo}_{int(idc)}"}).scalar()
+            if bloqueo is None or int(bloqueo) < 0:
+                raise RecetaInvalida("Otra consulta está actualizando las condiciones del día de esta cartera. "
+                                     "Intenta de nuevo en unos segundos.")
+            if (codigo, int(idc)) in _condiciones_frescas(conn, hoy):
+                return None
+            filas = 0
+            for sql in reglas.sql_refrescar_condicion(codigo, idc):
+                resultado = _ejecutar(conn, sql, consulta.params)
+                if sql.startswith("INSERT"):
+                    filas = max(int(resultado.rowcount or 0), 0)
+            ms = int((time.perf_counter() - inicio) * 1000)
+            conn.execute(text(reglas.SQL_ESTADO_CONDICION),
+                         {"codigo": codigo, "idcartera": int(idc), "hoy": hoy, "filas": filas, "ms": ms})
+            return ms
+        finally:
+            try:
+                if dbapi is not None:
+                    dbapi.timeout = 0
+            except Exception:
+                pass
 
 
 def consultar(idcartera: int, receta: Dict, pagina: int = 1, tamano: int = 50) -> Dict[str, Any]:
@@ -558,7 +588,18 @@ def _actualizar_una(idcartera: int, usuario_dni: str) -> Dict[str, Any]:
         raise RuntimeError("La actualización no devolvió resultado.")
     if ultimo.get("Resultado") != "OCUPADA":
         _despues_de_armar(idcartera)
+        _invalidar_condiciones_del_dia(idcartera)
     return ultimo
+
+
+def _invalidar_condiciones_del_dia(idcartera: int) -> None:
+    """Tras armar la cartera el universo cambió: «nuevos del mes» se recalculan en la próxima consulta."""
+    try:
+        with engine_siscob.begin() as conn:
+            if conn.execute(text("SELECT OBJECT_ID('score.CondicionDiaEstado')")).scalar() is not None:
+                conn.execute(text(reglas.SQL_INVALIDAR_CONDICIONES_DEL_DIA), {"idcartera": int(idcartera)})
+    except Exception:
+        logger.exception("Generador cartera=%s: no se pudo invalidar la foto de nuevos del mes", idcartera)
 
 
 def _despues_de_armar(idcartera: int) -> None:

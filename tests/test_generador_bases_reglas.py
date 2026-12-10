@@ -256,10 +256,15 @@ def test_cartera_combinada_lee_ambas_y_deja_un_telefono():
 
 def test_refrescar_condicion_por_cartera():
     pdp = r.sql_refrescar_condicion("PDP_VIGENTE", 112)
-    assert pdp[0] == "DELETE FROM score.CondicionDia WHERE Codigo = N'PDP_VIGENTE' AND IdCartera = 112;"
-    assert pdp[1].startswith("INSERT INTO score.CondicionDia (Codigo, IdCartera, Fecha, DNI, Telefono) "
-                             "SELECT N'PDP_VIGENTE', 112, :hoy, x.DNI, NULL FROM (SELECT DISTINCT")
+    # 10/12/2026: primero la lectura a #cond_dia; la foto compartida se toca recién al final (bloqueo corto)
+    assert pdp[0].startswith("IF OBJECT_ID('tempdb..#cond_dia')") and "CREATE TABLE #cond_dia" in pdp[0]
+    assert pdp[1].startswith("INSERT INTO #cond_dia (DNI, Telefono) SELECT x.DNI, NULL FROM (SELECT DISTINCT")
     assert "cl.IdCartera IN (112)" in pdp[1] and pdp[1].endswith(") AS x;")
+    assert pdp[2] == "DELETE FROM score.CondicionDia WHERE Codigo = N'PDP_VIGENTE' AND IdCartera = 112;"
+    assert pdp[3] == ("INSERT INTO score.CondicionDia (Codigo, IdCartera, Fecha, DNI, Telefono) "
+                      "SELECT N'PDP_VIGENTE', 112, :hoy, DNI, Telefono FROM #cond_dia;")
+    assert pdp[4] == "DROP TABLE #cond_dia;"
+    assert all("score.CondicionDia" not in x for x in pdp[:2])     # SISCOB se lee sin bloquear la tabla compartida
     equivocado = r.sql_refrescar_condicion("EQUIVOCADO_HOY", 126)
     assert "x.DNI, x.Telefono FROM" in equivocado[1] and "g.idCartera IN (126)" in equivocado[1]
     with pytest.raises(RecetaInvalida):
