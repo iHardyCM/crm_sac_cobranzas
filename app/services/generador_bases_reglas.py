@@ -35,6 +35,8 @@ COLUMNAS_VISTA = frozenset({
     "CapitalSac", "RangoCapitalSac", "EnSac",
     # fase 24 · PDP caída del mes o histórica en un solo campo (09/12/2026)
     "PdpCaida",
+    # fase 26 · fecha de compromiso de la PDP y días desde esa fecha (11/12/2026)
+    "FechaCompromisoPdp", "DiasDesdeCompromiso",
 })
 # Columnas BIT de la vista (filtro SI/NO)
 COLUMNAS_BIT = frozenset({"Descartado", "EsEmpresa", "ContactoDirectoMes", "Cobertura"})
@@ -226,6 +228,8 @@ TRAMOS_RANGO: Dict[str, List[Tuple[str, Optional[float]]]] = {
     "PDP_VIGENTES": _enteros(0, 1, 2, 3),
     "PDP_PENDIENTES": _enteros(0, 1, 2, 3),
     "PDP_EXIGIBLES": _enteros(0, 1, 2, 3),
+    # 11/12/2026: día por día la primera semana para poder dejar fuera los días de respeto de las PDP caídas
+    "DIAS_COMPROMISO": [("Aún no vence", 1.0)] + _enteros(1, 2, 3, 4, 5, 6, 7, 8, 16, 31, 61),
     "MESES_CASTIGO": [("0–6", 7.0), ("7–12", 13.0), ("13–24", 25.0), ("25–48", 49.0), ("49+", None)],
     "DIAS_MORA": _DIAS,
     "DIAS_ATRASO": _DIAS,

@@ -411,3 +411,14 @@ def test_zonas_se_leen_una_vez_a_temporal():
     assert "#zr" in r.sql_borrar_temporales()
     sin = r.sql_materializar(r.construir_consulta(126, {"filtros": [], "condiciones": []}, cat, hoy=date(2026, 12, 1)))
     assert not any("#zr" in x for x in sin[1:])
+
+
+def test_dias_desde_compromiso_dia_por_dia():
+    """11/12/2026: tramos para dejar fuera los días de respeto de las PDP caídas."""
+    meta = r.CampoMeta(codigo="DIAS_COMPROMISO", etiqueta="Días desde el compromiso", abreviatura="DCOMP",
+                       grupo="GESTION_CLIENTE", tipo_filtro="RANGO", origen="TRABAJO", columna="DiasDesdeCompromiso")
+    assert r.tramos_de(meta) == ["Aún no vence", "1", "2", "3", "4", "5", "6", "7", "8–15", "16–30", "31–60", "61+"]
+    expr = r.expr_etiqueta(meta, "t.[DiasDesdeCompromiso]")
+    assert "WHEN t.[DiasDesdeCompromiso] < 1.0 THEN N'Aún no vence'" in expr
+    assert "WHEN t.[DiasDesdeCompromiso] < 2.0 THEN N'1'" in expr and expr.endswith("ELSE N'61+' END")
+    assert {"FechaCompromisoPdp", "DiasDesdeCompromiso"} <= r.COLUMNAS_VISTA
