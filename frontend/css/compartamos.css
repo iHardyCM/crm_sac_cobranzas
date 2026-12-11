@@ -4331,3 +4331,76 @@ body.crm-shell .clientes-page .cuentas-tabla-cabecera p {
     .crm-ec-tabla td.crm-ec-numero::before, .crm-ec-tabla tr.crm-ec-falta td.crm-ec-izq::before { content: none; }
     .crm-ec-tabla tfoot td:empty { display: none; }
 }
+
+/* Cronograma grupal: escenarios de pago "si el grupo paga hasta…" (2026-12-11) */
+.crm-esc { margin-bottom: 12px; }
+.crm-esc-cabecera { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 12px 8px; }
+.crm-esc-cabecera b { font-size: 13px; color: #1d3350; }
+.crm-esc-cabecera span { font-size: 12px; color: #4a5d75; }
+.crm-esc-scroll { overflow-x: auto; }
+.crm-esc-tabla { min-width: 100%; }
+.crm-esc-tabla th, .crm-esc-tabla td { white-space: nowrap; overflow-wrap: normal; }
+.crm-esc-tabla thead th { vertical-align: bottom; text-align: center; }
+.crm-esc-tabla thead th small { display: block; font-size: 10px; font-weight: 500; color: #6b7c91; text-transform: none; letter-spacing: 0; }
+.crm-esc-tabla thead th em { display: block; margin-top: 2px; font-size: 9.5px; font-style: normal; font-weight: 700; color: #c86f12; text-transform: uppercase; letter-spacing: .03em; }
+.crm-esc-tabla tbody th[scope="row"] { width: 170px; font-size: 11.5px; font-weight: 600; color: #4a5d75; }
+.crm-esc-tabla td.numero { text-align: center; font-size: 12px; padding-top: 6px; padding-bottom: 6px; }
+.crm-esc-tabla td small { font-size: 10px; color: #6b7c91; }
+.crm-esc-tabla tr.crm-esc-dias > * { background: #eef5fc; }
+.crm-esc-tabla tr.crm-esc-dias td b { font-size: 16px; color: #12345a; cursor: help; }
+.crm-esc-tabla .crm-esc-nopaga, .crm-esc-tabla td:nth-child(2) { background: #f6f7f9; }
+.crm-esc-tabla tr.crm-esc-dias td:nth-child(2) { background: #e6edf5; }
+.crm-esc-tabla .crm-esc-regla { box-shadow: inset 2px 0 0 #e8861f, inset -2px 0 0 #e8861f; }
+.crm-esc-tabla thead .crm-esc-regla { box-shadow: inset 2px 0 0 #e8861f, inset -2px 0 0 #e8861f, inset 0 2px 0 #e8861f; }
+.crm-esc-tabla tbody tr:last-child .crm-esc-regla { box-shadow: inset 2px 0 0 #e8861f, inset -2px 0 0 #e8861f, inset 0 -2px 0 #e8861f; }
+.crm-esc-inc { display: block; font-size: 9.5px; font-weight: 600; color: #a0522d; }
+.crm-esc-nota { padding: 6px 12px 9px; font-size: 10.5px; color: #6b7c91; border-top: 1px solid #e6edf5; white-space: normal; }
+.crm-cronograma-tabla thead th .crm-crono-vence { display: block; font-size: 9.5px; font-weight: 500; color: #6b7c91; letter-spacing: 0; text-transform: none; }
+@container (max-width: 640px) {
+    .crm-esc-tabla { display: table; }
+    .crm-esc-tabla thead { display: table-header-group; }
+    .crm-esc-tabla tbody { display: table-row-group; }
+    .crm-esc-tabla tr { display: table-row; }
+    .crm-esc-tabla th, .crm-esc-tabla td, .crm-esc-tabla tbody th { display: table-cell; padding: 4px 6px; }
+    .crm-esc-tabla td::before { content: none; }
+}
+
+/* Calificación por días de atraso y ayuda flotante (2026-12-11) */
+.crm-calif { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+.crm-calif-0 { color: #13653a; background: #e3f5ea; border-color: #bfe5cd; }
+.crm-calif-1 { color: #5b6410; background: #f3f6d8; border-color: #e1e7a8; }
+.crm-calif-2 { color: #8a5a00; background: #fff3d6; border-color: #f3d896; }
+.crm-calif-3 { color: #9a4a0b; background: #ffe8d4; border-color: #f6c79c; }
+.crm-calif-4 { color: #a8360f; background: #ffdccf; border-color: #f4b29a; }
+.crm-calif-5 { color: #fff; background: #b42318; border-color: #b42318; }
+.crm-ayuda-calif { position: fixed; top: 50%; right: 0; z-index: 50; display: flex; align-items: center; transform: translateY(-50%); pointer-events: none; }
+.crm-ayuda-calif > * { pointer-events: auto; }
+.crm-ayuda-calif-boton { order: 2; writing-mode: vertical-rl; transform: rotate(180deg); padding: 12px 7px; border: 0; border-radius: 0 8px 8px 0; background: #1f3a5f; color: #fff; font: 600 12px/1 inherit; font-family: inherit; letter-spacing: .04em; cursor: pointer; box-shadow: -2px 2px 10px rgba(8, 28, 52, .25); }
+.crm-ayuda-calif-boton:hover, .crm-ayuda-calif-boton[aria-expanded="true"] { background: #e8861f; }
+.crm-ayuda-calif-panel { order: 1; width: 270px; margin-right: 6px; padding: 10px 12px; border-radius: 12px; background: #fff; color: #12243a; box-shadow: 0 12px 32px rgba(8, 28, 52, .28); font-size: 12px; }
+.crm-ayuda-calif-panel[hidden] { display: none; }
+.crm-ayuda-calif-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.crm-ayuda-calif-panel header b { font-size: 12.5px; }
+.crm-ayuda-calif-cerrar { border: 0; background: none; font-size: 18px; line-height: 1; color: #6b7c91; cursor: pointer; }
+.crm-ayuda-calif-panel table { width: 100%; border-collapse: collapse; }
+.crm-ayuda-calif-panel th { padding: 4px 2px; font-size: 10.5px; color: #6b7c91; text-align: left; border-bottom: 1px solid #e6edf5; }
+.crm-ayuda-calif-panel td { padding: 4px 2px; border-bottom: 1px solid #f0f3f7; }
+.crm-ayuda-calif-panel .numero { text-align: right; font-variant-numeric: tabular-nums; }
+.crm-ayuda-calif-panel p { margin: 7px 0 0; font-size: 10.5px; line-height: 1.35; color: #6b7c91; }
+/* Con un modal abierto, la ayuda de la página queda detrás: se oculta y se usa la del modal. */
+body:has(dialog[open]) > .crm-ayuda-calif { display: none; }
+
+/* Escenarios: lectura paga → queda pendiente → resultado (2026-12-11) */
+.crm-esc-tabla tbody th[scope="row"] small { display: block; font-size: 9.5px; font-weight: 500; color: #7a8aa0; }
+.crm-esc-tabla tr.crm-esc-paga td { font-weight: 600; color: #12243a; }
+.crm-esc-tabla tr.crm-esc-queda td b { display: block; font-size: 12px; color: #33475f; }
+.crm-esc-tabla tr.crm-esc-queda td small { display: block; }
+.crm-esc-tabla tr.crm-esc-queda > * { border-top: 2px solid #d8e2ee; }
+.crm-esc-tabla tr.crm-esc-dias td b { cursor: default; }
+
+/* Radar: fecha de actualización de los saldos (2026-12-11) */
+.crm-saldos-fecha { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 10px 0; padding: 8px 13px; border: 1px solid #d8e2ee; border-radius: 12px; background: #f7f9fc; color: #33475f; font-size: 12px; line-height: 1.45; }
+.crm-saldos-fecha strong { color: #12243a; font-size: 12.5px; }
+.crm-saldos-nota { color: #6b7c91; font-size: 11px; }
+.crm-saldos-fecha.is-desfasado { border-color: #f3d896; background: #fffaf0; }
+.crm-saldos-antiguedad { padding: 1px 8px; border-radius: 999px; background: #fff3d6; color: #8a5a00; font-weight: 700; font-size: 11px; }

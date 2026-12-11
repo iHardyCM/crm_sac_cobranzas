@@ -15,9 +15,34 @@ function renderCliente(payload) {
     resultado.innerHTML = `
         ${renderRegresoContextual()}
         ${renderAvisoOtraCartera(payload)}
+        ${renderActualizacionSaldosCRM(payload.actualizacion_saldos)}
         ${payload.tipo_resultado === "GRUPO" ? renderCRMGrupo(payload) : renderCRMCliente(payload)}
         ${renderAdvertenciasFuentes(payload)}
     `;
+}
+
+// Fecha de los saldos (11/12): día al que corresponden los saldos y días de atraso (UltFecVen + DiasAtraso)
+// y cuándo se subió la carga SAC. Si los saldos no son de hoy, se resalta cuántos días tienen.
+function renderActualizacionSaldosCRM(act, hoy = new Date()) {
+    if (!act || !act.disponible) return "";
+    const hora = valor => { const m = /T(\d{2}):(\d{2})/.exec(String(valor || "")); return m && `${m[1]}:${m[2]}` !== "00:00" ? ` ${m[1]}:${m[2]}` : ""; };
+    const situacion = tieneValor(act.situacion_al)
+        ? (tieneValor(act.situacion_desde) ? `${formatFecha(act.situacion_desde)} al ${formatFecha(act.situacion_al)}` : formatFecha(act.situacion_al))
+        : null;
+    let antiguedad = null;
+    if (tieneValor(act.situacion_al)) {
+        const [y, m, d] = String(act.situacion_al).slice(0, 10).split("-").map(Number);
+        const dias = Math.round((Date.UTC(hoy.getFullYear(), hoy.getMonth(), hoy.getDate()) - Date.UTC(y, m - 1, d)) / 86400000);
+        antiguedad = dias > 0 ? dias : 0;
+    }
+    const carga = tieneValor(act.fecha_carga) ? `Carga SAC del ${formatFecha(act.fecha_carga)}${hora(act.fecha_carga)}` : null;
+    const atrasado = antiguedad !== null && antiguedad > 0;
+    return `<aside class="crm-saldos-fecha${atrasado ? " is-desfasado" : ""}" aria-label="Fecha de actualización de los saldos">
+        <strong>Saldos al ${h(situacion || "—")}</strong>
+        ${atrasado ? `<span class="crm-saldos-antiguedad">hace ${h(format(antiguedad))} día${antiguedad === 1 ? "" : "s"}</span>` : ""}
+        ${carga ? `<span>${h(carga)}</span>` : ""}
+        <span class="crm-saldos-nota">Saldos, cuotas y días de atraso corresponden a esa fecha; no incluyen pagos posteriores.</span>
+    </aside>`;
 }
 
 function renderAvisoOtraCartera(data) {
@@ -511,6 +536,7 @@ function renderCronogramaCuotasCRM(cronograma = {}) {
                 <div class="crm-modal-barra" id="cronogramaBarraCRM"></div>
                 <div class="crm-modal-cuerpo" id="cronogramaCuerpoCRM" role="tabpanel"></div>
             </div>
+            ${ayudaCalificacionesCRM()}
         </dialog>`;
 }
 
@@ -571,7 +597,7 @@ function pintarCronogramaCRM() {
     let cuerpo;
     if (estado.tab === "pagar") cuerpo = renderCronogramaPagarCRM(cronograma, modo);
     else if (estado.tab === "cuadros") cuerpo = renderCronogramaCuadrosCRM(data, cronograma);
-    else cuerpo = renderMatrizCronogramaCRM(cronograma, modo, null) + renderLeyendaCronogramaCRM(cronograma, modo);
+    else cuerpo = renderEscenariosPagoCRM(cronograma, modo) + renderMatrizCronogramaCRM(cronograma, modo, null) + renderLeyendaCronogramaCRM(cronograma, modo);
     const host = document.getElementById("cronogramaCuerpoCRM");
     host.classList.toggle("sin-animacion", estado.animar === false);
     host.innerHTML = cuerpo;
@@ -583,7 +609,7 @@ function renderLeyendaCronogramaCRM(cronograma, modo) {
         <span class="crm-leyenda-item"><i class="rango-1"></i>Siguiente</span>
         <span class="crm-leyenda-item"><i class="rango-2"></i>Subsiguiente</span>
         <span class="crm-leyenda-item"><i class="marca-pagar"></i>Cuota a pagar</span>
-        <span class="crm-leyenda-nota">${modo === "total" ? "Total de la cuota = capital + otros cargos por atraso (CT k, k1…k5)." : "Solo cuota capital (CT 1, CT 2, CT 3); no incluye otros cargos."} Montos redondeados hacia arriba al sol; el exacto aparece al pasar el cursor. Inicio: compartamos_grupal · Hoy: carga diaria SAC · Proyectado = inicio + ${h(cronograma.dias_proyeccion)} días.</span>
+        <span class="crm-leyenda-nota">${modo === "total" ? "Total de la cuota = capital + otros cargos por atraso (CT k, k1…k5)." : "Solo cuota capital (CT 1, CT 2, CT 3); no incluye otros cargos."} Montos redondeados hacia arriba al sol; el exacto aparece al pasar el cursor. Inicio: compartamos_grupal · Hoy: carga SAC${tieneValor(cronograma.fecha_corte) ? ` (situación al ${h(formatFecha(cronograma.fecha_corte))})` : ""} · Proyectado = inicio + ${h(cronograma.dias_proyeccion)} días.</span>
     </footer>`;
 }
 
@@ -606,6 +632,16 @@ function renderMatrizCronogramaCRM(cronograma, modo, soloCuotas) {
     const totalGrupo = totalesPorFila.reduce((acc, value) => acc + value, 0);
     const clasePagar = numero => marcadas.has(numero) && !soloCuotas ? " col-pagar" : "";
     const clasePagarCelda = (item, numero) => aPagar(item, numero) && !soloCuotas ? " col-pagar" : "";
+    // Vencimiento por cuota (11/12): solo en el title y la etiqueta móvil; la vista de fechas es el calendario.
+    const vence = (item, numero) => (item.vencimientos || {})[numero] || null;
+    // Fecha bajo el número de cuota: la de la columna si todos la comparten; si no, "varias fechas".
+    const fechaEncabezado = numero => {
+        const fechas = [...new Set(integrantes.map(item => vence(item, numero)?.fecha).filter(Boolean))];
+        if (!fechas.length) return "";
+        if (fechas.length > 1) return `<span class="crm-crono-vence" title="${attr(fechas.sort().map(formatFecha).join(", "))}">varias fechas</span>`;
+        const calculada = integrantes.every(item => !vence(item, numero) || vence(item, numero).calculada);
+        return `<span class="crm-crono-vence">${h(fechaCortaCRM(fechas[0]))}${calculada ? "≈" : ""}</span>`;
+    };
     const filas = integrantes.map((item, index) => {
         const total = totalesPorFila[index];
         const ancho = maximoFila > 0 && total > 0 ? Math.max(6, Math.round(total / maximoFila * 100)) : 0;
@@ -615,7 +651,10 @@ function renderMatrizCronogramaCRM(cronograma, modo, soloCuotas) {
         ${cuotas.map(numero => {
             const monto = montos(item)[numero];
             const rango = tieneValor(monto) && tieneValor(item.cuota_mas_atrasada) ? Math.min(Math.max(Number(numero) - Number(item.cuota_mas_atrasada), 0), 2) : null;
-            return `<td data-label="Cuota ${h(numero)}" class="numero ${rango === null ? "sin-monto" : `rango-${rango}`}${clasePagarCelda(item, numero)}"${rango === null ? "" : ` title="${attr(money(monto) + (aPagar(item, numero) ? " · a pagar" : ""))}"`}>${rango === null ? "—" : montoEntero(monto)}</td>`;
+            const v = vence(item, numero);
+            const etiqueta = `Cuota ${numero}${v ? ` · vence ${formatFecha(v.fecha)}${v.calculada ? " ≈" : ""}` : ""}`;
+            const titulo = [money(monto), aPagar(item, numero) ? "a pagar" : null, textoVenceCRM(v)].filter(Boolean).join(" · ");
+            return `<td data-label="${attr(etiqueta)}" class="numero ${rango === null ? "sin-monto" : `rango-${rango}`}${clasePagarCelda(item, numero)}${v?.por_vencer ? " por-vencer" : ""}"${rango === null ? "" : ` title="${attr(titulo)}"`}>${rango === null ? "—" : montoEntero(monto)}</td>`;
         }).join("")}
         <td data-label="Total" class="numero crm-cronograma-total"><b>${total > 0 ? montoEntero(total) : "—"}</b><i style="--w:${ancho}%"></i></td>
         ${soloCuotas ? "" : `<td data-label="Atraso inicio" class="numero crm-cronograma-corte">${diasTexto(item.dias_atraso_inicio)}</td>
@@ -630,12 +669,149 @@ function renderMatrizCronogramaCRM(cronograma, modo, soloCuotas) {
         <table class="crm-cronograma-tabla">
             <thead>
                 <tr><th scope="col" rowspan="2" class="crm-col-nombre">Integrante</th><th scope="colgroup" colspan="${colsDatos}" class="numero">${h(titulo)}</th>${soloCuotas ? "" : `<th scope="colgroup" colspan="3" class="numero crm-cronograma-corte">Días de atraso</th><th scope="col" rowspan="2" class="numero">Pagadas</th>`}</tr>
-                <tr>${cuotas.map(numero => `<th scope="col" class="numero${clasePagar(numero)}">N.° ${h(numero)}${marcadas.has(numero) && !soloCuotas ? "<small>a pagar</small>" : ""}</th>`).join("")}<th scope="col" class="numero">Total</th>${soloCuotas ? "" : `<th scope="col" class="numero crm-cronograma-corte">Inicio</th><th scope="col" class="numero">Hoy</th><th scope="col" class="numero">Proyect.</th>`}</tr>
+                <tr>${cuotas.map(numero => `<th scope="col" class="numero${clasePagar(numero)}">N.° ${h(numero)}${fechaEncabezado(numero)}${marcadas.has(numero) && !soloCuotas ? "<small>a pagar</small>" : ""}</th>`).join("")}<th scope="col" class="numero">Total</th>${soloCuotas ? "" : `<th scope="col" class="numero crm-cronograma-corte">Inicio</th><th scope="col" class="numero">Hoy</th><th scope="col" class="numero">Proyect.</th>`}</tr>
             </thead>
             <tbody>${filas}</tbody>
             <tfoot><tr><th scope="row" data-label="Total">Total</th>${cuotas.map(numero => `<td data-label="Cuota ${h(numero)}" class="numero${clasePagar(numero)}">${montoEntero(totalColumna(numero))}</td>`).join("")}<td data-label="Total" class="numero">${montoEntero(totalGrupo)}</td>${soloCuotas ? "" : `<td class="crm-cronograma-corte crm-cronograma-vacio" colspan="4"></td>`}</tr></tfoot>
         </table>
     </section>`;
+}
+
+// Escenarios de pago del grupo (11/12). Pregunta del supervisor: "si el grupo paga hasta tal cuota,
+// ¿con cuántos días de atraso cierra el mes?". Pagar hasta una fecha = todas las cuotas de todos los
+// integrantes que vencen hasta esa fecha. El atraso que queda lo define la cuota pendiente más antigua.
+// El CRM no recomienda ni decide el tramo: muestra monto y días de cada opción.
+function escenariosPagoCRM(cronograma, modo) {
+    const cal = cronograma.calendario || {};
+    if (!cal.disponible) return null;
+    const integrantes = cronograma.integrantes || [];
+    const montos = item => (modo === "total" ? item.cuotas_total : item.cuotas) || {};
+    // Solo cuotas vencidas al cierre: pagar una que vence después no cambia el atraso del mes.
+    const filas = (cal.cuotas || []).filter(c => Number(c.dias_cierre) > 0);
+    const siguiente = k => filas[k + 1] || null;
+    const escenario = (hasta, k) => {
+        let monto = 0;
+        let incompleto = false;
+        if (hasta) {
+            integrantes.forEach(item => Object.entries(item.vencimientos || {}).forEach(([numero, v]) => {
+                if (v.fecha <= hasta.fecha_vencimiento && numeroValido(montos(item)[numero]) !== null) monto += montoArriba(montos(item)[numero]);
+            }));
+            incompleto = filas.slice(0, k + 1).some(c => Number(c.integrantes_sin_monto) > 0);
+        }
+        const queda = hasta ? siguiente(k) : filas[0];
+        return { hasta, monto: hasta ? monto : null, incompleto, queda, dias: queda ? Number(queda.dias_cierre) : 0 };
+    };
+    // Solo escenarios con monto completo: si SAC no trae el monto de alguna cuota, la columna no se muestra.
+    return { cal, lista: [escenario(null, -1), ...filas.map((c, k) => escenario(c, k)).filter(e => !e.incompleto)] };
+}
+
+function renderEscenariosPagoCRM(cronograma, modo) {
+    const datos = escenariosPagoCRM(cronograma, modo);
+    const cal = cronograma.calendario || {};
+    if (!datos) return cal.motivo ? `<p class="crm-pagar-nota">Escenarios de pago: ${h(cal.motivo)}</p>` : "";
+    const { lista } = datos;
+    const plan = cronograma.plan || {};
+    // Hasta dónde llega la regla actual (14 días → 2 cuotas, 28 → 1): solo como referencia visual.
+    const fechasRegla = plan.disponible ? (plan.vencimientos || []).map(v => v.fecha_vencimiento).sort() : [];
+    const finRegla = fechasRegla.length ? fechasRegla[fechasRegla.length - 1] : null;
+    const esRegla = e => e.hasta && e.hasta.fecha_vencimiento === finRegla;
+    const col = e => esRegla(e) ? " crm-esc-regla" : "";
+    const primera = lista[1]?.hasta?.cuota;
+    // Encabezado acumulado: "Solo la N.° 3", "N.° 3 y 4", "N.° 3 a 5".
+    const titulo = (e, k) => {
+        if (!e.hasta) return "No paga";
+        if (k === 1) return `Paga la N.° ${h(format(e.hasta.cuota))}`;
+        return `Paga N.° ${h(format(primera))} ${k === 2 ? "y" : "a"} ${h(format(e.hasta.cuota))}`;
+    };
+    const fecha = c => `${h(fechaCortaCRM(c.fecha_vencimiento))}${c.calculada ? "≈" : ""}`;
+    const encabezado = (e, k) => `<th scope="col" class="numero${e.hasta ? "" : " crm-esc-nopaga"}${col(e)}"${e.hasta ? ` title="${attr(`Paga todas las cuotas que vencen hasta el ${formatFecha(e.hasta.fecha_vencimiento)}`)}"` : ""}>${titulo(e, k)}${e.hasta ? `<small>vencen hasta ${fecha(e.hasta)}</small>` : "<small>&nbsp;</small>"}${esRegla(e) ? `<em>regla: ${h(fechasRegla.length)} cuota${fechasRegla.length === 1 ? "" : "s"}</em>` : ""}</th>`;
+    // Cada columna se lee de arriba abajo: lo que paga → la cuota que queda pendiente → días y
+    // calificación AL CIERRE de esa cuota pendiente (no de la que se pagó).
+    const monto = e => !e.hasta ? "S/ 0"
+        : `S/ ${montoEntero(e.monto)}${e.incompleto ? '<span class="crm-esc-inc" title="SAC solo trae el monto de las 3 cuotas más antiguas de cada integrante: falta el monto de alguna cuota">incompleto</span>' : ""}`;
+    const queda = e => e.queda
+        ? `<b>N.° ${h(format(e.queda.cuota))}</b><small>vence ${fecha(e.queda)}</small>`
+        : `<b>Ninguna</b><small>queda al día</small>`;
+    const dias = e => `<b>${h(format(e.dias))} d</b>`;
+    const etiquetaModo = modo === "total" ? "Paga (total de cuotas)" : "Paga (capital)";
+    const cierre = h(fechaCortaCRM(cal.fecha_cierre));
+    return `<section class="crm-cronograma-panel crm-esc" aria-label="Escenarios de pago del grupo">
+        <header class="crm-esc-cabecera"><b>¿Qué pasa si el grupo paga…?</b><span>Lo que paga, la cuota que queda pendiente y con cuántos días llega esa cuota al ${h(formatFecha(cal.fecha_cierre))}.</span></header>
+        <div class="crm-esc-scroll"><table class="crm-cronograma-tabla crm-esc-tabla">
+            <thead><tr><th scope="col"></th>${lista.map(encabezado).join("")}</tr></thead>
+            <tbody>
+                <tr class="crm-esc-paga"><th scope="row">${h(etiquetaModo)}</th>${lista.map(e => `<td class="numero${col(e)}">${monto(e)}</td>`).join("")}</tr>
+                <tr class="crm-esc-queda"><th scope="row">Queda pendiente desde</th>${lista.map(e => `<td class="numero${col(e)}">${queda(e)}</td>`).join("")}</tr>
+                <tr class="crm-esc-dias"><th scope="row">Días de atraso al ${cierre}<small>de la cuota pendiente</small></th>${lista.map(e => `<td class="numero${col(e)}">${dias(e)}</td>`).join("")}</tr>
+                <tr class="crm-esc-calif"><th scope="row">Calificación al ${cierre}</th>${lista.map(e => `<td class="numero${col(e)}">${pildoraCalificacionDiasCRM(e.dias)}</td>`).join("")}</tr>
+            </tbody>
+        </table></div>
+        <footer class="crm-esc-nota">Pagar = todas las cuotas de todos los integrantes que vencen hasta esa fecha. Los días son los de la cuota más antigua que queda sin pagar, en días calendario al cierre. La calificación se estima solo por días de atraso: el banco puede asignar otra por alineamiento con otras entidades. Montos redondeados hacia arriba por integrante, como en la matriz.${cal.aviso ? ` ${h(cal.aviso)}` : ""}</footer>
+    </section>`;
+}
+
+// Calificación por días de atraso (crédito a microempresa, Res. SBS 11356-2008). Compartamos usa
+// Dudoso 1 / Dudoso 2 (Cal_PROV 3 y 4): el corte en 90 días está POR CONFIRMAR con Compartamos.
+const CALIFICACIONES_DIAS_CRM = [
+    { codigo: 0, nombre: "Normal", desde: 0, hasta: 8 },
+    { codigo: 1, nombre: "CPP", desde: 9, hasta: 30 },
+    { codigo: 2, nombre: "Deficiente", desde: 31, hasta: 60 },
+    { codigo: 3, nombre: "Dudoso 1", desde: 61, hasta: 90, porConfirmar: true },
+    { codigo: 4, nombre: "Dudoso 2", desde: 91, hasta: 120, porConfirmar: true },
+    { codigo: 5, nombre: "Pérdida", desde: 121, hasta: null },
+];
+
+function calificacionPorDiasCRM(dias) {
+    if (!tieneValor(dias)) return null;
+    const n = Math.max(0, Number(dias));
+    return CALIFICACIONES_DIAS_CRM.find(c => n >= c.desde && (c.hasta === null || n <= c.hasta)) || null;
+}
+
+function pildoraCalificacionDiasCRM(dias) {
+    const c = calificacionPorDiasCRM(dias);
+    return c ? `<span class="crm-calif crm-calif-${c.codigo}">${h(c.codigo)}-${h(c.nombre)}</span>` : "—";
+}
+
+// Ayuda flotante (botón a la derecha de la pantalla). Va una en la página y una dentro de cada modal,
+// porque un <dialog> abierto deja inerte todo lo que está fuera de él.
+function ayudaCalificacionesCRM() {
+    const rango = c => c.hasta === null ? `más de ${c.desde - 1}` : `${c.desde} a ${c.hasta}`;
+    return `<div class="crm-ayuda-calif">
+        <button type="button" class="crm-ayuda-calif-boton" data-ayuda-calif aria-expanded="false" title="Calificación según días de atraso">Calificaciones</button>
+        <aside class="crm-ayuda-calif-panel" hidden aria-label="Calificación según días de atraso">
+            <header><b>Calificación según días de atraso</b><button type="button" class="crm-ayuda-calif-cerrar" data-ayuda-calif aria-label="Cerrar">×</button></header>
+            <table>
+                <thead><tr><th scope="col">Calificación</th><th scope="col" class="numero">Días de atraso</th></tr></thead>
+                <tbody>${CALIFICACIONES_DIAS_CRM.map(c => `<tr><td><span class="crm-calif crm-calif-${c.codigo}">${h(c.codigo)}-${h(c.nombre)}</span></td><td class="numero">${h(rango(c))}${c.porConfirmar ? " *" : ""}</td></tr>`).join("")}</tbody>
+            </table>
+            <p>Crédito a microempresa (Res. SBS 11356-2008). * La división de Dudoso en 1 y 2 está por confirmar con Compartamos. El banco puede calificar distinto por alineamiento con otras entidades.</p>
+        </aside>
+    </div>`;
+}
+
+function alternarAyudaCalificacionesCRM(boton) {
+    const caja = boton.closest(".crm-ayuda-calif");
+    const panel = caja?.querySelector(".crm-ayuda-calif-panel");
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    caja.querySelector(".crm-ayuda-calif-boton")?.setAttribute("aria-expanded", String(!panel.hidden));
+}
+
+// dd/mm/aa para columnas angostas; la fecha completa va en el title.
+function fechaCortaCRM(value) { const f = formatFecha(value); return /^\d{2}\/\d{2}\/\d{4}$/.test(f) ? f.slice(0, 6) + f.slice(8) : f; }
+
+// Vencimiento de una cuota del cronograma grupal: "101 d vencida" o "vence en 4 d".
+function diasVenceCRM(v) {
+    if (!v || !tieneValor(v.dias_vencida)) return "—";
+    if (Number(v.dias_vencida) < 0) return `vence en ${format(-Number(v.dias_vencida))} d`;
+    return Number(v.dias_vencida) === 0 ? "vence hoy" : `${format(v.dias_vencida)} d vencida`;
+}
+
+function textoVenceCRM(v) {
+    if (!v) return "";
+    const origen = v.calculada ? " (≈ calculada: vencimiento de la cuota más antigua + periodo del producto)" : "";
+    const dias = diasVenceCRM(v);
+    return `vence ${formatFecha(v.fecha)}${origen}${dias === "—" ? "" : ` · ${dias}`}`;
 }
 
 // Texto corto de una cuota exigida: "N.° 3 · vence 12/08/2026" o, si los números difieren
@@ -694,7 +870,7 @@ function renderCronogramaPagarCRM(cronograma, modo) {
             <table class="crm-cronograma-tabla">
                 <thead>
                     <tr><th scope="col" rowspan="2" class="crm-col-nombre">Integrante</th><th scope="colgroup" colspan="${vencimientos.length + 1}" class="numero">${h(titulo)}</th></tr>
-                    <tr>${vencimientos.map(venc => `<th scope="col" class="numero">Vence ${h(formatFecha(venc.fecha_vencimiento))}<small>N.° ${h(((venc.numeros && venc.numeros.length) ? venc.numeros : [venc.cuota]).join(" y "))}</small></th>`).join("")}<th scope="col" class="numero">Total</th></tr>
+                    <tr>${vencimientos.map(venc => `<th scope="col" class="numero">Vence ${h(formatFecha(venc.fecha_vencimiento))}<small>N.° ${h(((venc.numeros && venc.numeros.length) ? venc.numeros : [venc.cuota]).join(" y "))}${tieneValor(venc.dias_vencida) ? ` · ${h(diasVenceCRM(venc))}` : ""}</small></th>`).join("")}<th scope="col" class="numero">Total</th></tr>
                 </thead>
                 <tbody>${filas}</tbody>
                 <tfoot><tr><th scope="row" data-label="Total">Total</th>${vencimientos.map(venc => `<td data-label="${attr(etiquetaVencimientoCRM(venc))}" class="numero">${montoEntero(totalVenc(venc))}</td>`).join("")}<td data-label="Total" class="numero">${montoEntero(total)}</td></tr></tfoot>
@@ -965,6 +1141,7 @@ function renderEstadoCuentaModalCRM(data) {
                 <div class="crm-modal-barra" id="estadoCuentaBarraCRM"></div>
                 <div class="crm-modal-cuerpo" id="estadoCuentaCuerpoCRM" role="tabpanel"></div>
             </div>
+            ${ayudaCalificacionesCRM()}
         </dialog>`;
 }
 
@@ -1325,6 +1502,11 @@ function reducirMovimiento() { return window.matchMedia?.("(prefers-reduced-moti
 function configurarConsultaCompartamos() {
     const resultado = document.getElementById("resultado");
     if (!resultado) return;
+    document.body.insertAdjacentHTML("beforeend", ayudaCalificacionesCRM());
+    document.addEventListener("click", event => {
+        const ayuda = event.target.closest?.("[data-ayuda-calif]");
+        if (ayuda) alternarAyudaCalificacionesCRM(ayuda);
+    });
     resultado.addEventListener("input", event => {
         const campo = event.target.closest?.("[data-propuesta]");
         if (!campo) return;

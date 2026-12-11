@@ -226,6 +226,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
             asignacion_cal, grupal) if tipo_resultado == "GRUPO" else [],
         "cronograma_cuotas": cronograma,
         "informacion_adicional": informacion_adicional,
+        "actualizacion_saldos": construir_actualizacion_saldos(rows, cronograma, operaciones),
         "complementario": complementario or {"disponible": False},
         "fuentes": {
             "asignacion": {"disponible": True, "fuente": "VW_CLIENTE_CRM_SAC"},
@@ -453,6 +454,43 @@ def construir_contencion(pagos: Dict[str, Any]) -> Dict[str, Any]:
         "cliente_contenedor": None,
         "regla_contenedor_disponible": False,
         "fuente": "PAGOS_BI_NORMALIZADO" if capital_pago is not None else None,
+    }
+
+
+def construir_actualizacion_saldos(rows: List[Dict[str, Any]], cronograma: Optional[Dict[str, Any]],
+                                   operaciones: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fecha de actualizacion de los saldos que muestra el Radar (2026-12-11).
+
+    - fecha_carga: FechaCarga de las filas consultadas (cuando se subio la carga SAC).
+    - situacion_al: dia al que corresponden los saldos y dias de atraso = UltFecVen + DiasAtraso.
+      Puede ser anterior a la carga (p. ej. carga del 09/12 con situacion al 07/12).
+      Se toma de la vista y, si no trae UltFecVen, del cronograma grupal o del estado de cuenta.
+    Si las filas no coinciden, se informan el minimo y el maximo; nada se completa con la fecha del servidor.
+    """
+    cargas = [valor for valor in (campo(row, "FechaCarga") for row in rows) if not vacio(valor)]
+    cargas_dt = sorted({valor if isinstance(valor, (datetime, date)) else a_fecha(valor) for valor in cargas} - {None},
+                       key=lambda v: v if isinstance(v, datetime) else datetime(v.year, v.month, v.day))
+    situaciones = set()
+    for row in rows:
+        vence, dias = fecha_sac(campo(row, "UltFecVen")), entero(campo(row, "DiasAtraso"))
+        if vence and dias is not None:
+            situaciones.add(date.fromordinal(vence.toordinal() + dias))
+    if not situaciones:
+        corte = a_fecha((cronograma or {}).get("fecha_corte"))
+        if corte:
+            situaciones.add(corte)
+        for operacion in operaciones:
+            corte_op = a_fecha((operacion.get("estado_cuenta") or {}).get("fecha_corte"))
+            if corte_op:
+                situaciones.add(corte_op)
+    ordenadas = sorted(situaciones)
+    return {
+        "disponible": bool(cargas_dt or ordenadas),
+        "fuente": "SAC_CAR_BIZNESCOB",
+        "fecha_carga": fecha_iso(cargas_dt[-1]) if cargas_dt else None,
+        "fecha_carga_desde": fecha_iso(cargas_dt[0]) if len(cargas_dt) > 1 else None,
+        "situacion_al": fecha_iso(ordenadas[-1]) if ordenadas else None,
+        "situacion_desde": fecha_iso(ordenadas[0]) if len(ordenadas) > 1 else None,
     }
 
 
@@ -1023,6 +1061,7 @@ def construir_cronograma_cuotas(
     filas: List[Dict[str, Any]],
     dnis_autorizados: Iterable[str],
     grupal_por_dni: Optional[Dict[str, Dict[str, Any]]] = None,
+    hoy: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Matriz integrante x numero de cuota.
 
@@ -1089,7 +1128,8 @@ def construir_cronograma_cuotas(
             sin_ubicacion += 1
         atraso_inicio = entero(grupal.get("dias_atraso_inicio"))
         ubicacion.append({"cuota_inicial": cuota_inicial, "capital": capital, "total": total,
-                          "fecha_ct1": lectura["fecha_ct1"]})
+                          "fecha_ct1": lectura["fecha_ct1"],
+                          "fecha_carga": valor_columna(indice, "FechaCarga")})
         integrantes.append({
             "nombre": texto(valor_columna(indice, "NomCliente")),
             "dni": texto(valor_columna(indice, "DNI")),
@@ -1136,11 +1176,19 @@ def construir_cronograma_cuotas(
     if ambiguos:
         advertencias.append("Cronograma: el grupo tiene valores distintos en " + ", ".join(ambiguos) + "; ese dato no se muestra.")
 
+    periodo = None if "producto_camp" in ambiguos else dias_producto(parametros.get("producto_camp"))
+    fecha_corte = vencimientos_por_cuota_grupal(integrantes, periodo, advertencias)
+    calendario = calendario_cuotas_grupal(integrantes, periodo, fecha_corte, hoy or date.today())
     plan = plan_pago_por_vencimiento(integrantes, parametros.get("producto_camp"), "producto_camp" in ambiguos, advertencias)
+    for venc in plan.get("vencimientos") or []:
+        venc["dias_vencida"] = (fecha_corte - date.fromisoformat(venc["fecha_vencimiento"])).days if fecha_corte else None
     return {
         "disponible": bool(integrantes),
         "fuente": "SAC_CAR_BIZNESCOB + compartamos_grupal",
         "dias_proyeccion": DIAS_PROYECCION_ATRASO,
+        "periodo_dias": periodo,
+        "fecha_corte": fecha_iso(fecha_corte),
+        "calendario": calendario,
         "cuotas": columnas,
         "integrantes": integrantes,
         "totales": totales,
@@ -1149,6 +1197,136 @@ def construir_cronograma_cuotas(
         "plan": plan,
         "advertencias": advertencias,
     }
+
+
+def vencimientos_por_cuota_grupal(integrantes: List[Dict[str, Any]], periodo: Optional[int],
+                                  advertencias: List[str]) -> Optional[date]:
+    """Fecha de vencimiento de cada cuota de la matriz (2026-12-11).
+
+    Por integrante, por cada cuota con monto:
+      - CT 1 (cuota Ult_CuotaAtrasada): UltFecVen de SAC, dato real.
+      - CT 2 / CT 3: UltFecVen + 1 / 2 periodos (14 o 28 dias segun ProductoCamp). Es la misma
+        regla que usa el plan de cuotas a pagar; se marca `calculada` porque SAC no trae esas fechas.
+      - dias_vencida = fecha de corte - vencimiento; fecha de corte = UltFecVen + DiasAtraso (SAC),
+        igual que el estado de cuenta individual. Negativo = cuota por vencer.
+    Sin UltFecVen no hay fechas; sin producto 14/28 solo la del CT 1. Nada se completa con otra fuente.
+
+    Agrega a cada integrante `vencimientos` {numero: {...}} y devuelve la fecha de corte del grupo
+    (solo si todos los integrantes con fecha la comparten; si no, None).
+    """
+    cortes = set()
+    sin_periodo = False
+    for item in integrantes:
+        ubicacion = item.get("_ubicacion") or {}
+        fecha_ct1 = ubicacion.get("fecha_ct1")
+        cuota_inicial = ubicacion.get("cuota_inicial")
+        hoy = item.get("dias_atraso_hoy")
+        corte = date.fromordinal(fecha_ct1.toordinal() + hoy) if fecha_ct1 and hoy is not None else None
+        if corte:
+            cortes.add(corte)
+        item["vencimientos"] = {}
+        if not fecha_ct1 or cuota_inicial is None:
+            continue
+        for k in range(3):
+            numero = str(cuota_inicial + k)
+            if numero not in item["cuotas"] and numero not in item["cuotas_total"]:
+                continue
+            if k and periodo is None:
+                sin_periodo = True
+                continue
+            vence = date.fromordinal(fecha_ct1.toordinal() + k * (periodo or 0))
+            dias = (corte - vence).days if corte else None
+            item["vencimientos"][numero] = {
+                "fecha": vence.isoformat(),
+                "calculada": k > 0,
+                "dias_vencida": dias,
+                "por_vencer": dias is not None and dias < 0,
+            }
+    if sin_periodo:
+        advertencias.append("Cronograma: ProductoCamp no indica 14 ni 28 días; solo se muestra el vencimiento de la cuota más antigua de cada integrante.")
+    return next(iter(cortes)) if len(cortes) == 1 else None
+
+
+def fin_de_mes(fecha: date) -> date:
+    return date(fecha.year, fecha.month, calendar.monthrange(fecha.year, fecha.month)[1])
+
+
+def calendario_cuotas_grupal(integrantes: List[Dict[str, Any]], periodo: Optional[int],
+                             fecha_corte: Optional[date], hoy: date) -> Dict[str, Any]:
+    """Calendario de cuotas pendientes del grupo, por fecha de vencimiento (2026-12-11).
+
+    Para que el supervisor calcule con cuantos dias de atraso cierra el mes cada integrante
+    segun cuantas cuotas pague: la cuota mas antigua que quede pendiente define el atraso.
+    El CRM no recomienda cuantas pagar ni decide el tramo: solo da las fechas y los dias.
+
+      - Cuotas pendientes de cada integrante: desde Ult_CuotaAtrasada hasta NroCuotas_Aprobadas
+        (compartamos_grupal). SAC solo trae montos de 3 (CT 1..3); las demas van con fecha y sin monto.
+      - Vencimiento: CT 1 = UltFecVen (dato); las siguientes = + periodo (14 o 28 dias), calculadas.
+      - dias_hoy = hoy - vencimiento; dias_cierre = ultimo dia del mes de hoy - vencimiento.
+        Son dias calendario y no consideran pagos posteriores a la carga SAC.
+      - Una CT 1..3 sin monto que ya vencio a la fecha de corte no se lista (la carga dice que no se debe).
+    """
+    cierre = fin_de_mes(hoy)
+    base = {"disponible": False, "fecha_hoy": hoy.isoformat(), "fecha_cierre": cierre.isoformat(),
+            "fecha_corte": fecha_iso(fecha_corte), "fecha_carga": None, "periodo_dias": periodo, "cuotas": []}
+    cargas = {fecha_iso(fecha_sac(u.get("fecha_carga")) or u.get("fecha_carga"))
+              for u in (item.get("_ubicacion") or {} for item in integrantes) if not vacio(u.get("fecha_carga"))}
+    base["fecha_carga"] = next(iter(cargas)) if len(cargas) == 1 else None
+    if periodo is None:
+        base["motivo"] = "ProductoCamp no indica 14 ni 28 días; no se pueden calcular las fechas de las cuotas."
+        return base
+
+    filas: Dict[date, Dict[str, Any]] = {}
+    sin_aprobadas = 0
+    for item in integrantes:
+        u = item.get("_ubicacion") or {}
+        fecha_ct1, inicial = u.get("fecha_ct1"), u.get("cuota_inicial")
+        if not fecha_ct1 or inicial is None:
+            continue
+        capital = u.get("capital") or [None, None, None]
+        con_monto = [k for k in range(3) if (capital[k] or 0) > 0]
+        aprobadas = entero(item.get("cuotas_aprobadas"))
+        if aprobadas is None:
+            sin_aprobadas += 1
+        ultima = max([inicial + k for k in con_monto] + ([aprobadas] if aprobadas is not None else []), default=inicial - 1)
+        for numero in range(inicial, ultima + 1):
+            k = numero - inicial
+            vence = date.fromordinal(fecha_ct1.toordinal() + k * periodo)
+            if k < 3 and k not in con_monto and fecha_corte and vence <= fecha_corte:
+                continue
+            fila = filas.setdefault(vence, {"numeros": Counter(), "integrantes": 0, "capital": 0.0,
+                                            "con_monto": 0, "sin_monto": 0, "real": False})
+            fila["numeros"][numero] += 1
+            fila["integrantes"] += 1
+            fila["real"] = fila["real"] or k == 0
+            if k < 3 and k in con_monto:
+                fila["capital"] += capital[k]
+                fila["con_monto"] += 1
+            else:
+                fila["sin_monto"] += 1
+
+    cuotas = []
+    for vence in sorted(filas):
+        fila = filas[vence]
+        cuotas.append({
+            "fecha_vencimiento": vence.isoformat(),
+            "cuota": sorted(fila["numeros"].items(), key=lambda par: (-par[1], par[0]))[0][0],
+            "numeros": sorted(fila["numeros"]),
+            "calculada": not fila["real"],
+            "integrantes": fila["integrantes"],
+            "integrantes_sin_monto": fila["sin_monto"],
+            "capital": round(fila["capital"], 2) if fila["con_monto"] else None,
+            "dias_hoy": (hoy - vence).days,
+            "dias_cierre": (cierre - vence).days,
+            "dias_corte": (fecha_corte - vence).days if fecha_corte else None,
+        })
+    base.update(disponible=bool(cuotas), cuotas=cuotas)
+    if not cuotas:
+        base["motivo"] = "La carga SAC no trae la fecha de vencimiento (UltFecVen) de los integrantes."
+    if sin_aprobadas:
+        base["aviso"] = (f"{sin_aprobadas} integrante(s) sin NroCuotas_Aprobadas en compartamos_grupal: "
+                         "de ellos solo se listan las cuotas que trae SAC.")
+    return base
 
 
 def plan_pago_por_vencimiento(integrantes: List[Dict[str, Any]], producto: Optional[str], producto_ambiguo: bool,
@@ -1280,7 +1458,7 @@ def construir_plan_pago(cuotas_presentes: List[int], producto: Optional[str], pr
 
 
 def estructura_cronograma_vacia() -> Dict[str, Any]:
-    return {"disponible": False, "fuente": None, "dias_proyeccion": DIAS_PROYECCION_ATRASO, "cuotas": [], "integrantes": [], "totales": {}, "totales_total": {}, "parametros": {}, "plan": {"disponible": False}}
+    return {"disponible": False, "fuente": None, "dias_proyeccion": DIAS_PROYECCION_ATRASO, "periodo_dias": None, "fecha_corte": None, "calendario": {"disponible": False, "cuotas": []}, "cuotas": [], "integrantes": [], "totales": {}, "totales_total": {}, "parametros": {}, "plan": {"disponible": False}}
 
 
 # ---------------------------------------------------------------------------

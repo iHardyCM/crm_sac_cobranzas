@@ -5,6 +5,7 @@ Solo prueba las reglas de armado; no consulta la base de datos.
 import os
 import sys
 import unittest
+from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -12,6 +13,7 @@ from app.services.cliente_crm_service import (  # noqa: E402
     DIAS_PROYECCION_ATRASO,
     aplicar_calificacion_integrantes,
     aplicar_datos_grupal,
+    construir_actualizacion_saldos,
     construir_cronograma_cuotas,
     construir_datos_grupal,
     construir_plan_pago,
@@ -213,6 +215,143 @@ class PlanPorVencimientoTest(unittest.TestCase):
         self.assertEqual([redondear_sql(x) for x in (0.5, 1.5, 2.5, -0.5, 0.49)], [1, 2, 3, -1, 0])
         self.assertEqual(fecha_sac(20260812.0).isoformat(), "2026-08-12")
         self.assertIsNone(fecha_sac(0))
+
+
+class VencimientoPorCuotaTest(unittest.TestCase):
+    """Fechas de vencimiento por cuota en la matriz (11/12). Forma del grupo 340386 (14 dias):
+    unas integrantes deben desde la N.o 3 (vence 28/08), otras desde la N.o 4 (vence 11/09).
+    Montos ilustrativos."""
+
+    def construir(self, producto="Crédito Grupal 14 Días S/.", filas=None):
+        filas = filas or [
+            sac("75338236", "ANGIE", 3, {"CT 1": 44, "CT 2": 190, "CT 3": 196}, hoy=101, venc=20260828),
+            sac("46916307", "FRANS", 4, {"CT 1": 190, "CT 2": 196, "CT 3": 203}, hoy=87, venc=20260911),
+        ]
+        dnis = [fila["DNI"] for fila in filas]
+        return construir_cronograma_cuotas(filas, dnis, {dni: {"producto_camp": producto} for dni in dnis})
+
+    def integrante(self, crono, dni):
+        return next(i for i in crono["integrantes"] if i["dni"] == dni)
+
+    def test_ct1_es_ultfecven_y_las_siguientes_suman_el_periodo(self):
+        crono = self.construir()
+        angie = self.integrante(crono, "75338236")["vencimientos"]
+        self.assertEqual({n: v["fecha"] for n, v in angie.items()}, {"3": "2026-08-28", "4": "2026-09-11", "5": "2026-09-25"})
+        self.assertEqual([angie[n]["calculada"] for n in ("3", "4", "5")], [False, True, True])
+        frans = self.integrante(crono, "46916307")["vencimientos"]
+        self.assertEqual(frans["4"]["fecha"], "2026-09-11")   # misma fecha que la N.o 4 de Angie
+        self.assertEqual(frans["6"]["fecha"], "2026-10-09")
+
+    def test_dias_vencida_desde_la_fecha_de_corte(self):
+        crono = self.construir()
+        self.assertEqual(crono["fecha_corte"], "2026-12-07")    # 28/08 + 101 = 11/09 + 87
+        self.assertEqual(crono["periodo_dias"], 14)
+        angie = self.integrante(crono, "75338236")["vencimientos"]
+        self.assertEqual([angie[n]["dias_vencida"] for n in ("3", "4", "5")], [101, 87, 73])
+        self.assertFalse(any(v["por_vencer"] for v in angie.values()))
+        self.assertEqual([v["dias_vencida"] for v in crono["plan"]["vencimientos"]], [101, 87])
+
+    def test_cuota_que_aun_no_vence(self):
+        filas = [sac("10000001", "POR VENCER", 7, {"CT 1": 50, "CT 2": 50}, hoy=10, venc=20261127)]
+        v = self.integrante(self.construir(filas=filas), "10000001")["vencimientos"]
+        self.assertEqual((v["8"]["fecha"], v["8"]["dias_vencida"], v["8"]["por_vencer"]), ("2026-12-11", -4, True))
+
+    def test_28_dias(self):
+        v = self.integrante(self.construir(producto="Crédito Grupal 28 Días S/."), "75338236")["vencimientos"]
+        self.assertEqual(v["4"]["fecha"], "2026-09-25")
+
+    def test_producto_desconocido_solo_la_fecha_real(self):
+        crono = self.construir(producto="Crédito Grupal 24 Días S/.")
+        v = self.integrante(crono, "75338236")["vencimientos"]
+        self.assertEqual(list(v), ["3"])
+        self.assertFalse(v["3"]["calculada"])
+        self.assertTrue(any("solo se muestra el vencimiento" in a for a in crono["advertencias"]))
+
+    def test_sin_ultfecven_no_se_inventa(self):
+        filas = [sac("10000001", "SIN FECHA", 2, {"CT 1": 48.65}, hoy=30)]
+        crono = self.construir(filas=filas)
+        self.assertEqual(self.integrante(crono, "10000001")["vencimientos"], {})
+        self.assertIsNone(crono["fecha_corte"])
+
+    def test_cortes_distintos_no_dan_fecha_de_grupo(self):
+        filas = [sac("1", "A", 3, {"CT 1": 10}, hoy=101, venc=20260828),
+                 sac("2", "B", 4, {"CT 1": 10}, hoy=80, venc=20260911)]
+        crono = self.construir(filas=filas)
+        self.assertIsNone(crono["fecha_corte"])
+        self.assertEqual(self.integrante(crono, "2")["vencimientos"]["4"]["dias_vencida"], 80)
+
+
+class CalendarioCuotasTest(unittest.TestCase):
+    """Caso real validado con el cronograma del banco (CARLA GAMARRA, op. 21796182, situacion al 10/12/26):
+    N.o 3 vence 28/08 ... N.o 8 vence 06/11; 104 dias al 10/12. SAC del 09/12 trae DiasAtraso 101 (situacion al 07/12)."""
+
+    def construir(self, filas=None, aprobadas=8, producto="Crédito Grupal 14 Días S/.", hoy=date(2026, 12, 11)):
+        filas = filas or [
+            sac("44527615", "CARLA", 3, {"CT 1": 43.93, "CT 2": 189.27, "CT 3": 195.72}, hoy=101, venc=20260828),
+            sac("46916307", "FRANS", 4, {"CT 1": 190, "CT 2": 196, "CT 3": 203}, hoy=87, venc=20260911),
+        ]
+        dnis = [f["DNI"] for f in filas]
+        grupal = {d: {"producto_camp": producto, "cuotas_aprobadas": aprobadas} for d in dnis}
+        return construir_cronograma_cuotas(filas, dnis, grupal, hoy=hoy)["calendario"]
+
+    def test_fechas_y_dias_del_banco(self):
+        cal = self.construir()
+        self.assertTrue(cal["disponible"])
+        self.assertEqual(cal["fecha_cierre"], "2026-12-31")
+        fechas = [c["fecha_vencimiento"] for c in cal["cuotas"]]
+        self.assertEqual(fechas, ["2026-08-28", "2026-09-11", "2026-09-25", "2026-10-09", "2026-10-23", "2026-11-06"])
+        self.assertEqual([c["cuota"] for c in cal["cuotas"]], [3, 4, 5, 6, 7, 8])
+        # Hardy: si Carla paga la N.o 3, la N.o 4 cierra diciembre con 111 dias.
+        self.assertEqual([c["dias_cierre"] for c in cal["cuotas"]], [125, 111, 97, 83, 69, 55])
+        self.assertEqual(cal["cuotas"][0]["dias_hoy"], 105)          # banco: 104 al 10/12
+        self.assertEqual(cal["cuotas"][0]["dias_corte"], 101)        # SAC: situacion al 07/12
+
+    def test_cuotas_que_sac_no_trae_van_sin_monto(self):
+        cuotas = {c["cuota"]: c for c in self.construir()["cuotas"]}
+        self.assertEqual((cuotas[3]["integrantes"], cuotas[3]["capital"]), (1, 43.93))
+        self.assertEqual((cuotas[4]["integrantes"], cuotas[4]["capital"]), (2, 379.27))
+        self.assertEqual((cuotas[6]["integrantes"], cuotas[6]["integrantes_sin_monto"], cuotas[6]["capital"]), (2, 1, 203.0))
+        self.assertEqual((cuotas[8]["capital"], cuotas[8]["integrantes_sin_monto"]), (None, 2))
+        self.assertFalse(cuotas[3]["calculada"])
+        self.assertTrue(cuotas[8]["calculada"])
+
+    def test_sin_aprobadas_solo_lo_de_sac(self):
+        cal = self.construir(aprobadas=None)
+        self.assertEqual([c["cuota"] for c in cal["cuotas"]], [3, 4, 5, 6])
+        self.assertIn("NroCuotas_Aprobadas", cal["aviso"])
+
+    def test_producto_sin_periodo_no_inventa(self):
+        cal = self.construir(producto="Crédito Grupal 24 Días S/.")
+        self.assertFalse(cal["disponible"])
+        self.assertIn("14 ni 28", cal["motivo"])
+
+    def test_cierre_es_el_mes_de_hoy(self):
+        self.assertEqual(self.construir(hoy=date(2027, 1, 2))["fecha_cierre"], "2027-01-31")
+
+
+class ActualizacionSaldosTest(unittest.TestCase):
+    """Fecha de los saldos del Radar (11/12): carga del 09/12 17:53 con situacion al 07/12 (28/08 + 101)."""
+
+    def test_carga_y_situacion_desde_la_vista(self):
+        from datetime import datetime
+        filas = [{"FechaCarga": datetime(2026, 12, 9, 17, 53), "UltFecVen": 20260828.0, "DiasAtraso": 101},
+                 {"FechaCarga": datetime(2026, 12, 9, 17, 53), "UltFecVen": 20260911.0, "DiasAtraso": 87}]
+        act = construir_actualizacion_saldos(filas, None, [])
+        self.assertEqual(act["fecha_carga"], "2026-12-09T17:53:00")
+        self.assertEqual(act["situacion_al"], "2026-12-07")
+        self.assertIsNone(act["situacion_desde"])
+
+    def test_sin_ultfecven_usa_el_cronograma(self):
+        act = construir_actualizacion_saldos([{"FechaCarga": None}], {"fecha_corte": "2026-12-11"}, [])
+        self.assertEqual((act["fecha_carga"], act["situacion_al"]), (None, "2026-12-11"))
+
+    def test_situaciones_distintas_se_informan(self):
+        filas = [{"UltFecVen": 20260828.0, "DiasAtraso": 101}, {"UltFecVen": 20260828.0, "DiasAtraso": 103}]
+        act = construir_actualizacion_saldos(filas, None, [])
+        self.assertEqual((act["situacion_desde"], act["situacion_al"]), ("2026-12-07", "2026-12-09"))
+
+    def test_sin_datos_no_inventa(self):
+        self.assertFalse(construir_actualizacion_saldos([{}], None, [{}])["disponible"])
 
 
 class PlanPagoTest(unittest.TestCase):
