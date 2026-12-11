@@ -141,7 +141,19 @@ class CronogramaTest(unittest.TestCase):
         aaron = next(i for i in self.construir()["integrantes"] if i["dni"] == "70859388")
         self.assertEqual(aaron["dias_atraso_inicio"], 18)
         self.assertEqual(aaron["dias_atraso_hoy"], 49)
+        # 11/12: proyectado = cierre del mes de hoy - vencimiento de la cuota mas antigua (01/08/2026).
+        crono = construir_cronograma_cuotas(self.filas, ["70859388", "0044634806"], self.por_dni, hoy=date(2026, 12, 11))
+        aaron = next(i for i in crono["integrantes"] if i["dni"] == "70859388")
+        self.assertEqual(crono["fecha_cierre"], "2026-12-31")
+        self.assertEqual(aaron["dias_atraso_proyectado"], (date(2026, 12, 31) - date(2026, 8, 1)).days)
+        self.assertEqual(aaron["proyeccion_fuente"], "CIERRE")
+
+    def test_proyectado_sin_ultfecven_conserva_inicio_mas_31(self):
+        filas = [sac("70859388", "AARON", 4, {"CT 1": 100}, hoy=49)]
+        crono = construir_cronograma_cuotas(filas, ["70859388"], {"70859388": {"dias_atraso_inicio": 18}}, hoy=date(2026, 12, 11))
+        aaron = crono["integrantes"][0]
         self.assertEqual(aaron["dias_atraso_proyectado"], 18 + DIAS_PROYECCION_ATRASO)
+        self.assertEqual(aaron["proyeccion_fuente"], "INICIO_MAS_31")
 
     def test_plan_14_dias_son_dos_cuotas_mas_atrasadas(self):
         plan = self.construir()["plan"]
@@ -301,6 +313,13 @@ class CalendarioCuotasTest(unittest.TestCase):
         fechas = [c["fecha_vencimiento"] for c in cal["cuotas"]]
         self.assertEqual(fechas, ["2026-08-28", "2026-09-11", "2026-09-25", "2026-10-09", "2026-10-23", "2026-11-06"])
         self.assertEqual([c["cuota"] for c in cal["cuotas"]], [3, 4, 5, 6, 7, 8])
+        # El proyectado de la matriz coincide con el escenario "No paga" (125, no 96 + 31 = 127).
+        crono = construir_cronograma_cuotas(
+            [sac("44527615", "CARLA", 3, {"CT 1": 43.93}, hoy=101, venc=20260828)], ["44527615"],
+            {"44527615": {"producto_camp": "Crédito Grupal 14 Días S/.", "dias_atraso_inicio": 96, "cuotas_aprobadas": 8}},
+            hoy=date(2026, 12, 11))
+        self.assertEqual(crono["integrantes"][0]["dias_atraso_proyectado"], 125)
+        self.assertEqual(crono["calendario"]["cuotas"][0]["dias_cierre"], 125)
         # Hardy: si Carla paga la N.o 3, la N.o 4 cierra diciembre con 111 dias.
         self.assertEqual([c["dias_cierre"] for c in cal["cuotas"]], [125, 111, 97, 83, 69, 55])
         self.assertEqual(cal["cuotas"][0]["dias_hoy"], 105)          # banco: 104 al 10/12

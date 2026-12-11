@@ -1178,7 +1178,9 @@ def construir_cronograma_cuotas(
 
     periodo = None if "producto_camp" in ambiguos else dias_producto(parametros.get("producto_camp"))
     fecha_corte = vencimientos_por_cuota_grupal(integrantes, periodo, advertencias)
-    calendario = calendario_cuotas_grupal(integrantes, periodo, fecha_corte, hoy or date.today())
+    hoy = hoy or date.today()
+    calendario = calendario_cuotas_grupal(integrantes, periodo, fecha_corte, hoy)
+    fecha_cierre = proyectar_atraso_al_cierre(integrantes, hoy)
     plan = plan_pago_por_vencimiento(integrantes, parametros.get("producto_camp"), "producto_camp" in ambiguos, advertencias)
     for venc in plan.get("vencimientos") or []:
         venc["dias_vencida"] = (fecha_corte - date.fromisoformat(venc["fecha_vencimiento"])).days if fecha_corte else None
@@ -1188,6 +1190,7 @@ def construir_cronograma_cuotas(
         "dias_proyeccion": DIAS_PROYECCION_ATRASO,
         "periodo_dias": periodo,
         "fecha_corte": fecha_iso(fecha_corte),
+        "fecha_cierre": fecha_iso(fecha_cierre),
         "calendario": calendario,
         "cuotas": columnas,
         "integrantes": integrantes,
@@ -1245,6 +1248,26 @@ def vencimientos_por_cuota_grupal(integrantes: List[Dict[str, Any]], periodo: Op
     if sin_periodo:
         advertencias.append("Cronograma: ProductoCamp no indica 14 ni 28 días; solo se muestra el vencimiento de la cuota más antigua de cada integrante.")
     return next(iter(cortes)) if len(cortes) == 1 else None
+
+
+def proyectar_atraso_al_cierre(integrantes: List[Dict[str, Any]], hoy: date) -> date:
+    """Dias de atraso proyectados si el integrante no paga (Hardy, 11/12/2026).
+
+    Antes: atraso al inicio de la asignacion + 31, que no cae en el cierre del mes (96 + 31 = 127 cuando
+    al 31/12 son 125). Ahora: ultimo dia del mes de hoy - vencimiento de su cuota mas antigua (UltFecVen),
+    el mismo calculo que el escenario "No paga". Sin UltFecVen se conserva inicio + 31 y se marca la fuente.
+    """
+    cierre = fin_de_mes(hoy)
+    for item in integrantes:
+        fecha_ct1 = (item.get("_ubicacion") or {}).get("fecha_ct1")
+        if fecha_ct1:
+            item["dias_atraso_proyectado"] = max((cierre - fecha_ct1).days, 0)
+            item["proyeccion_fuente"] = "CIERRE"
+        elif item.get("dias_atraso_proyectado") is not None:
+            item["proyeccion_fuente"] = "INICIO_MAS_31"
+        else:
+            item["proyeccion_fuente"] = None
+    return cierre
 
 
 def fin_de_mes(fecha: date) -> date:
@@ -1458,7 +1481,7 @@ def construir_plan_pago(cuotas_presentes: List[int], producto: Optional[str], pr
 
 
 def estructura_cronograma_vacia() -> Dict[str, Any]:
-    return {"disponible": False, "fuente": None, "dias_proyeccion": DIAS_PROYECCION_ATRASO, "periodo_dias": None, "fecha_corte": None, "calendario": {"disponible": False, "cuotas": []}, "cuotas": [], "integrantes": [], "totales": {}, "totales_total": {}, "parametros": {}, "plan": {"disponible": False}}
+    return {"disponible": False, "fuente": None, "dias_proyeccion": DIAS_PROYECCION_ATRASO, "periodo_dias": None, "fecha_corte": None, "fecha_cierre": None, "calendario": {"disponible": False, "cuotas": []}, "cuotas": [], "integrantes": [], "totales": {}, "totales_total": {}, "parametros": {}, "plan": {"disponible": False}}
 
 
 # ---------------------------------------------------------------------------

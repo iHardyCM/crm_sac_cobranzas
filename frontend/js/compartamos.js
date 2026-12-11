@@ -609,7 +609,7 @@ function renderLeyendaCronogramaCRM(cronograma, modo) {
         <span class="crm-leyenda-item"><i class="rango-1"></i>Siguiente</span>
         <span class="crm-leyenda-item"><i class="rango-2"></i>Subsiguiente</span>
         <span class="crm-leyenda-item"><i class="marca-pagar"></i>Cuota a pagar</span>
-        <span class="crm-leyenda-nota">${modo === "total" ? "Total de la cuota = capital + otros cargos por atraso (CT k, k1…k5)." : "Solo cuota capital (CT 1, CT 2, CT 3); no incluye otros cargos."} Montos redondeados hacia arriba al sol; el exacto aparece al pasar el cursor. Inicio: compartamos_grupal · Hoy: carga SAC${tieneValor(cronograma.fecha_corte) ? ` (situación al ${h(formatFecha(cronograma.fecha_corte))})` : ""} · Proyectado = inicio + ${h(cronograma.dias_proyeccion)} días.</span>
+        <span class="crm-leyenda-nota">${modo === "total" ? "Total de la cuota = capital + otros cargos por atraso (CT k, k1…k5)." : "Solo cuota capital (CT 1, CT 2, CT 3); no incluye otros cargos."} Montos redondeados hacia arriba al sol; el exacto aparece al pasar el cursor. Inicio: compartamos_grupal · Hoy: carga SAC${tieneValor(cronograma.fecha_corte) ? ` (situación al ${h(formatFecha(cronograma.fecha_corte))})` : ""} · Proyectado = días de la cuota más antigua al ${tieneValor(cronograma.fecha_cierre) ? h(formatFecha(cronograma.fecha_cierre)) : "cierre del mes"} si no paga (≈ inicio + ${h(cronograma.dias_proyeccion)} días cuando SAC no trae la fecha de vencimiento).</span>
     </footer>`;
 }
 
@@ -659,7 +659,7 @@ function renderMatrizCronogramaCRM(cronograma, modo, soloCuotas) {
         <td data-label="Total" class="numero crm-cronograma-total"><b>${total > 0 ? montoEntero(total) : "—"}</b><i style="--w:${ancho}%"></i></td>
         ${soloCuotas ? "" : `<td data-label="Atraso inicio" class="numero crm-cronograma-corte">${diasTexto(item.dias_atraso_inicio)}</td>
         <td data-label="Atraso hoy" class="numero">${diasTexto(item.dias_atraso_hoy)}</td>
-        <td data-label="Proyectado" class="numero crm-cronograma-proyectado">${diasTexto(item.dias_atraso_proyectado)}</td>
+        <td data-label="Proyectado" class="numero crm-cronograma-proyectado"${item.proyeccion_fuente === "INICIO_MAS_31" ? ` title="Estimado: atraso al inicio + ${attr(cronograma.dias_proyeccion)} días (SAC no trae la fecha de vencimiento)"` : ""}>${diasTexto(item.dias_atraso_proyectado)}${item.proyeccion_fuente === "INICIO_MAS_31" ? '<span class="crm-ec-estimada">≈</span>' : ""}</td>
         <td data-label="Pagadas" class="numero">${tieneValor(item.cuotas_pagadas) && tieneValor(item.cuotas_aprobadas) ? `${format(item.cuotas_pagadas)}/${format(item.cuotas_aprobadas)}` : "—"}</td>`}
     </tr>`;
     }).join("");
@@ -669,7 +669,7 @@ function renderMatrizCronogramaCRM(cronograma, modo, soloCuotas) {
         <table class="crm-cronograma-tabla">
             <thead>
                 <tr><th scope="col" rowspan="2" class="crm-col-nombre">Integrante</th><th scope="colgroup" colspan="${colsDatos}" class="numero">${h(titulo)}</th>${soloCuotas ? "" : `<th scope="colgroup" colspan="3" class="numero crm-cronograma-corte">Días de atraso</th><th scope="col" rowspan="2" class="numero">Pagadas</th>`}</tr>
-                <tr>${cuotas.map(numero => `<th scope="col" class="numero${clasePagar(numero)}">N.° ${h(numero)}${fechaEncabezado(numero)}${marcadas.has(numero) && !soloCuotas ? "<small>a pagar</small>" : ""}</th>`).join("")}<th scope="col" class="numero">Total</th>${soloCuotas ? "" : `<th scope="col" class="numero crm-cronograma-corte">Inicio</th><th scope="col" class="numero">Hoy</th><th scope="col" class="numero">Proyect.</th>`}</tr>
+                <tr>${cuotas.map(numero => `<th scope="col" class="numero${clasePagar(numero)}">N.° ${h(numero)}${fechaEncabezado(numero)}${marcadas.has(numero) && !soloCuotas ? "<small>a pagar</small>" : ""}</th>`).join("")}<th scope="col" class="numero">Total</th>${soloCuotas ? "" : `<th scope="col" class="numero crm-cronograma-corte">Inicio</th><th scope="col" class="numero">Hoy</th><th scope="col" class="numero" title="Días de atraso de la cuota más antigua al cierre del mes si no paga">${tieneValor(cronograma.fecha_cierre) ? `Al ${h(fechaCortaCRM(cronograma.fecha_cierre))}` : "Proyect."}<small>si no paga</small></th>`}</tr>
             </thead>
             <tbody>${filas}</tbody>
             <tfoot><tr><th scope="row" data-label="Total">Total</th>${cuotas.map(numero => `<td data-label="Cuota ${h(numero)}" class="numero${clasePagar(numero)}">${montoEntero(totalColumna(numero))}</td>`).join("")}<td data-label="Total" class="numero">${montoEntero(totalGrupo)}</td>${soloCuotas ? "" : `<td class="crm-cronograma-corte crm-cronograma-vacio" colspan="4"></td>`}</tr></tfoot>
