@@ -750,14 +750,14 @@ function renderEscenariosPagoCRM(cronograma, modo) {
     </section>`;
 }
 
-// Calificación por días de atraso (crédito a microempresa, Res. SBS 11356-2008). Compartamos usa
-// Dudoso 1 / Dudoso 2 (Cal_PROV 3 y 4): el corte en 90 días está POR CONFIRMAR con Compartamos.
+// Calificación por días de atraso (crédito a microempresa, Res. SBS 11356-2008). Compartamos divide
+// Dudoso en 1 (61 a 90) y 2 (91 a 120), Cal_PROV 3 y 4: confirmado por Hardy el 13/12/2026.
 const CALIFICACIONES_DIAS_CRM = [
     { codigo: 0, nombre: "Normal", desde: 0, hasta: 8 },
     { codigo: 1, nombre: "CPP", desde: 9, hasta: 30 },
     { codigo: 2, nombre: "Deficiente", desde: 31, hasta: 60 },
-    { codigo: 3, nombre: "Dudoso 1", desde: 61, hasta: 90, porConfirmar: true },
-    { codigo: 4, nombre: "Dudoso 2", desde: 91, hasta: 120, porConfirmar: true },
+    { codigo: 3, nombre: "Dudoso 1", desde: 61, hasta: 90 },
+    { codigo: 4, nombre: "Dudoso 2", desde: 91, hasta: 120 },
     { codigo: 5, nombre: "Pérdida", desde: 121, hasta: null },
 ];
 
@@ -782,9 +782,9 @@ function ayudaCalificacionesCRM() {
             <header><b>Calificación según días de atraso</b><button type="button" class="crm-ayuda-calif-cerrar" data-ayuda-calif aria-label="Cerrar">×</button></header>
             <table>
                 <thead><tr><th scope="col">Calificación</th><th scope="col" class="numero">Días de atraso</th></tr></thead>
-                <tbody>${CALIFICACIONES_DIAS_CRM.map(c => `<tr><td><span class="crm-calif crm-calif-${c.codigo}">${h(c.codigo)}-${h(c.nombre)}</span></td><td class="numero">${h(rango(c))}${c.porConfirmar ? " *" : ""}</td></tr>`).join("")}</tbody>
+                <tbody>${CALIFICACIONES_DIAS_CRM.map(c => `<tr><td><span class="crm-calif crm-calif-${c.codigo}">${h(c.codigo)}-${h(c.nombre)}</span></td><td class="numero">${h(rango(c))}</td></tr>`).join("")}</tbody>
             </table>
-            <p>Crédito a microempresa (Res. SBS 11356-2008). * La división de Dudoso en 1 y 2 está por confirmar con Compartamos. El banco puede calificar distinto por alineamiento con otras entidades.</p>
+            <p>Crédito a microempresa (Res. SBS 11356-2008). El banco puede calificar distinto por alineamiento con otras entidades.</p>
         </aside>
     </div>`;
 }

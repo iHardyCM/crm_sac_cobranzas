@@ -53,12 +53,16 @@ assert.match(html, /Queda pendiente desde/);
 assert.match(html, /N\.° 3 a 5/);
 assert.match(html, /regla: 2 cuotas/);
 assert.doesNotMatch(html, /incompleto/);
-// Calificación por días: 125 Pérdida, 111 y 97 Dudoso 2, 83 Dudoso 1 (corte en 90 por confirmar), 0 Normal.
+// Calificación por días: 125 Pérdida, 111 y 97 Dudoso 2, 83 Dudoso 1 (61-90, confirmado 13/12), 0 Normal.
 const calif = d => vm.runInContext(`calificacionPorDiasCRM(${d})`, ctx).nombre;
 assert.equal(calif(125), "Pérdida");
 assert.equal(calif(120), "Dudoso 2");
 assert.equal(calif(111), "Dudoso 2");
 assert.equal(calif(83), "Dudoso 1");
+assert.equal(calif(90), "Dudoso 1");
+assert.equal(calif(91), "Dudoso 2");
+assert.equal(calif(121), "Pérdida");
+assert.doesNotMatch(vm.runInContext("ayudaCalificacionesCRM()", ctx), /por confirmar/);
 assert.equal(calif(60), "Deficiente");
 assert.equal(calif(9), "CPP");
 assert.equal(calif(0), "Normal");
