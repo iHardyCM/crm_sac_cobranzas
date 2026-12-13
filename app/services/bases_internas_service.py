@@ -47,6 +47,27 @@ class BasesInternasNoDisponibles(RuntimeError):
     """La PC de bases internas no responde o la conexión no está configurada."""
 
 
+def mensaje_conexion_fallida(exc: BaseException, servidor: Optional[str] = None) -> str:
+    """Explica por qué no conectó, según el error del driver (13/12/2026).
+
+    Antes siempre decía "revisa que la PC esté prendida", aunque la causa fuera la clave o que el CRM corre en otra
+    máquina (p. ej. la laptop de desarrollo, que no llega a la 227 por la vía local). El texto del driver no trae la clave.
+    """
+    import os
+    servidor = servidor or os.getenv("BI_DB_SERVER") or "sin configurar"
+    detalle = str(exc)
+    base = f"No se pudo conectar con las bases internas (servidor {servidor})."
+    if "28000" in detalle or "Login failed" in detalle or "Error de inicio de sesión" in detalle:
+        return f"{base} El usuario o la clave de BI_DB_USER / BI_DB_PASSWORD no son válidos."
+    if any(marca in detalle for marca in ("08001", "HYT00", "Named Pipes", "TCP Provider", "Shared Memory",
+                                          "timeout", "Timeout", "tiempo de espera")):
+        if servidor.startswith((".", "(local)", "localhost", "127.0.0.1")):
+            return (f"{base} Ese servidor solo funciona en el CRM instalado en la misma 227; desde otra PC (por "
+                    "ejemplo, una laptop) hay que habilitar el puerto 1433 en la 227 y usar 192.168.9.227,1433.")
+        return f"{base} La 227 no responde: revisa que esté prendida, en red y con el puerto 1433 abierto para este equipo."
+    return f"{base} Error del driver: {type(exc).__name__}."
+
+
 def clave_dni(valor: Any) -> str:
     """DNI comparable: sin comillas ni espacios; numérico de 1 a 7 dígitos con ceros a 8 (igual que el SP)."""
     d = str(valor if valor is not None else "").replace('"', "").strip()
@@ -117,9 +138,8 @@ def buscar_telefonos_bi(dnis: Sequence[str], engine=None) -> pd.DataFrame:
     try:
         crudo = engine.raw_connection()
     except Exception as exc:  # noqa: BLE001  (el driver da errores de varios tipos)
-        logger.warning("Bases internas no disponibles: %s", type(exc).__name__)
-        raise BasesInternasNoDisponibles(
-            "No se pudo conectar con la PC de bases internas (192.168.9.227). Revisa que esté prendida y en red.") from exc
+        logger.warning("Bases internas no disponibles: %s", exc)
+        raise BasesInternasNoDisponibles(mensaje_conexion_fallida(exc)) from exc
     try:
         cursor = crudo.cursor()
         for i in range(0, len(documentos), LOTE_DNI):

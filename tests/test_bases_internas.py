@@ -127,8 +127,21 @@ def test_buscar_cartera_y_descargar_una_hoja(tmp_path, monkeypatch):
 
 
 def test_pc_apagada_da_mensaje_claro(monkeypatch):
-    with pytest.raises(bi.BasesInternasNoDisponibles, match="192.168.9.227"):
+    monkeypatch.setenv("BI_DB_SERVER", "192.168.9.227,1433")
+    with pytest.raises(bi.BasesInternasNoDisponibles, match=r"192\.168\.9\.227,1433\)\. La 227 no responde"):
         bi.buscar_telefonos_bi(["44556677"], engine=_MotorCaido())
+
+
+def test_mensaje_segun_la_causa():
+    # 13/12: el mensaje dice el servidor configurado y la causa probable, no siempre "revisa que esté prendida".
+    clave = bi.mensaje_conexion_fallida(Exception("[28000] Login failed for user 'crm_bi_lectura'"), "192.168.9.227,1433")
+    assert "usuario o la clave" in clave
+    local = bi.mensaje_conexion_fallida(Exception("[08001] Named Pipes Provider: Could not open a connection"), r".\SQLEXPRESS")
+    assert "misma 227" in local and "192.168.9.227,1433" in local
+    red = bi.mensaje_conexion_fallida(Exception("HYT00 Login timeout expired"), "192.168.9.227,1433")
+    assert "no responde" in red
+    otro = bi.mensaje_conexion_fallida(ValueError("x"), "192.168.9.227,1433")
+    assert "ValueError" in otro
 
 
 def test_sin_configuracion(monkeypatch):

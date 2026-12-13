@@ -8,45 +8,31 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/search.css?v=321de6f3f2">
+    <link rel="stylesheet" href="../css/search.css?v=75b757237e">
 </head>
 <body>
 <main class="se-page">
-    <ol class="se-pasos" aria-label="Pasos">
-        <li><b>1</b> Descarga los DNI que faltan y búscalos en Search</li>
-        <li><b>2</b> Sube el resultado y revisa qué trae</li>
-        <li><b>3</b> Guarda: el generador lo toma solo</li>
-    </ol>
-
-    <div id="mensaje" class="se-mensaje" role="status" hidden></div>
-
-    <!-- 1. Cobertura -->
-    <section class="se-card">
-        <div class="se-encabezado">
-            <div>
-                <h2>Cobertura por cartera</h2>
-                <p>Clientes de cada cartera con datos complementarios (ubicación, situación laboral, entidades).</p>
-            </div>
-            <div class="se-acciones">
-                <button id="btnCobertura" type="button" class="se-secundario">Actualizar</button>
-                <button id="btnDniFaltantes" type="button" disabled>Descargar DNI para Search</button>
-            </div>
+    <header class="se-cabecera">
+        <div>
+            <h1>Search y bases internas</h1>
+            <p>Teléfonos y datos complementarios de los clientes. Orden de carga a SISCOB: <b>asignación → bases internas → Search</b>.</p>
         </div>
-        <div class="se-tabla-scroll">
-            <table class="se-cobertura">
-                <thead><tr><th></th><th>Cartera</th><th class="num">Clientes</th><th>Con dato</th><th class="num">Sin dato</th><th>Última búsqueda</th></tr></thead>
-                <tbody id="cobertura"><tr><td colspan="6" class="se-vacio">Cargando…</td></tr></tbody>
-            </table>
-        </div>
-        <p class="se-ayuda">Marca las carteras y descarga un .zip con archivos .txt de hasta 20 mil DNI, listos para Search.</p>
-    </section>
+    </header>
 
-    <!-- Teléfonos de bases internas (orden de carga: asignación → bases internas → Search) -->
-    <section class="se-card">
-        <div class="se-encabezado">
+    <nav class="se-pasos" aria-label="Pasos">
+        <a href="#paso1"><b>1</b><span>Teléfonos de bases internas</span></a>
+        <a href="#paso2"><b>2</b><span>DNI para Search</span></a>
+        <a href="#paso3"><b>3</b><span>Subir y revisar el resultado</span></a>
+        <a href="#paso4"><b>4</b><span>Datos ya cargados</span></a>
+    </nav>
+
+    <!-- 1. Teléfonos de bases internas -->
+    <section id="paso1" class="se-card">
+        <div class="se-titulo">
+            <span class="se-num" aria-hidden="true">1</span>
             <div>
                 <h2>Teléfonos de bases internas</h2>
-                <p>Busca los clientes activos de la cartera en las bases internas (PC 192.168.9.227). No repite los teléfonos que ya están en SISCOB.</p>
+                <p>Busca los clientes activos de la cartera en las bases internas (192.168.9.227). No repite los teléfonos que ya están en SISCOB. Súbelos a SISCOB antes que los de Search.</p>
             </div>
         </div>
         <div class="se-fila">
@@ -54,42 +40,73 @@
                 <select id="biCartera"></select>
             </label>
             <button id="btnBuscarBI" type="button">Buscar en bases internas</button>
+            <p id="biEstado" class="se-estado" role="status"></p>
         </div>
-        <p id="biEstado" class="se-ayuda"></p>
         <div id="biResultado" class="se-bloque" hidden>
             <p id="biResumen" class="se-resumen"></p>
             <div id="biOpciones" class="se-opciones"></div>
-            <p class="se-ayuda">Cada botón baja un solo archivo (hoja "Hoja1") listo para subir a SISCOB. Súbelo antes que el de Search: así Search tampoco los repite.</p>
+            <p class="se-ayuda">Cada botón baja un solo archivo (hoja "Hoja1") listo para subir a SISCOB.</p>
         </div>
     </section>
 
-    <!-- 2. Subir -->
-    <section class="se-card">
-        <h2>Subir resultado de Search</h2>
-        <form id="formRevisar">
-            <label id="zona" class="se-zona" for="archivos">
-                <input id="archivos" name="archivos" type="file" accept=".xlsx,.xls,.csv" multiple>
-                <span class="se-zona-titulo">Arrastra aquí los archivos o haz clic para elegirlos</span>
-                <span class="se-zona-detalle">Archivos de Search (Busqueda_*.xlsx) o salida del exe · varios de una misma búsqueda</span>
-                <ul id="listaArchivos" class="se-lista-archivos"></ul>
-            </label>
-            <div class="se-fila">
-                <label class="se-campo">Período de la búsqueda
-                    <input id="codmes" name="codmes" type="text" inputmode="numeric" maxlength="6" pattern="20[0-9]{2}(0[1-9]|1[0-2])" placeholder="AAAAMM">
-                    <small id="codmesTexto" class="se-ayuda"></small>
-                </label>
-                <button id="btnRevisar" type="submit">Revisar archivos</button>
+    <div class="se-par">
+        <!-- 2. DNI para Search -->
+        <section id="paso2" class="se-card">
+            <div class="se-titulo">
+                <span class="se-num" aria-hidden="true">2</span>
+                <div>
+                    <h2>DNI para Search</h2>
+                    <p>Cobertura de datos complementarios por cartera (ubicación, situación laboral, entidades). Marca las carteras y descarga los DNI que faltan (.zip con archivos de hasta 20 mil DNI).</p>
+                </div>
             </div>
-        </form>
-        <div id="procesando" class="se-procesando" hidden>
-            <span class="se-spinner" aria-hidden="true"></span>
-            <span id="procesandoTexto">Leyendo archivos…</span>
-        </div>
-    </section>
+            <div class="se-tabla-scroll">
+                <table class="se-cobertura">
+                    <thead><tr><th></th><th>Cartera</th><th class="num">Clientes</th><th>Con dato</th><th class="num">Sin dato</th><th>Última búsqueda</th></tr></thead>
+                    <tbody id="cobertura"><tr><td colspan="6" class="se-vacio">Cargando…</td></tr></tbody>
+                </table>
+            </div>
+            <div class="se-pie">
+                <button id="btnCobertura" type="button" class="se-secundario">Actualizar</button>
+                <span class="se-espacio"></span>
+                <button id="btnDniFaltantes" title="Un .zip con archivos .txt de hasta 20 mil DNI, listos para Search" type="button" disabled>Descargar DNI para Search</button>
+            </div>
+        </section>
 
-    <!-- 3. Revisión -->
+        <!-- 3. Subir resultado de Search -->
+        <section id="paso3" class="se-card">
+            <div class="se-titulo">
+                <span class="se-num" aria-hidden="true">3</span>
+                <div>
+                    <h2>Subir resultado de Search</h2>
+                    <p>Sube los archivos de una misma búsqueda. Primero se revisan; nada se guarda hasta que confirmes.</p>
+                </div>
+            </div>
+            <form id="formRevisar">
+                <label id="zona" class="se-zona" for="archivos">
+                    <input id="archivos" name="archivos" type="file" accept=".xlsx,.xls,.csv" multiple>
+                    <span class="se-zona-titulo">Arrastra aquí los archivos o haz clic para elegirlos</span>
+                    <span class="se-zona-detalle">Archivos de Search (Busqueda_*.xlsx) o salida del exe</span>
+                    <ul id="listaArchivos" class="se-lista-archivos"></ul>
+                </label>
+                <div class="se-fila">
+                    <label class="se-campo">Período de la búsqueda
+                        <input id="codmes" name="codmes" type="text" inputmode="numeric" maxlength="6" pattern="20[0-9]{2}(0[1-9]|1[0-2])" placeholder="AAAAMM">
+                    </label>
+                    <button id="btnRevisar" type="submit">Revisar archivos</button>
+                    <small id="codmesTexto" class="se-estado"></small>
+                </div>
+            </form>
+            <div id="procesando" class="se-procesando" hidden>
+                <span class="se-spinner" aria-hidden="true"></span>
+                <span id="procesandoTexto">Leyendo archivos…</span>
+            </div>
+        </section>
+    </div>
+
+    <!-- 3b. Revisión -->
     <section id="revision" class="se-card se-revision" aria-live="polite" hidden>
-        <div class="se-encabezado">
+        <div class="se-titulo">
+            <span class="se-num" aria-hidden="true">3</span>
             <div>
                 <h2>Revisión antes de guardar</h2>
                 <p id="revisionArchivos"></p>
@@ -126,7 +143,7 @@
             <div id="carterasRevision" class="se-grupos"></div>
         </div>
 
-        <div class="se-pie">
+        <div class="se-pie se-pie-final">
             <button id="btnResumen" type="button" class="se-secundario">Descargar datos complementarios (formato exe)</button>
             <span class="se-espacio"></span>
             <button id="btnCancelar" type="button" class="se-secundario">Cancelar</button>
@@ -134,10 +151,15 @@
         </div>
     </section>
 
-    <!-- 4. Resultado -->
-    <section id="resultado" class="se-card" aria-live="polite" hidden>
-        <h2>Carga guardada</h2>
-        <p id="resultadoResumen" class="se-resumen"></p>
+    <!-- 3c. Resultado -->
+    <section id="resultado" class="se-card se-ok" aria-live="polite" hidden>
+        <div class="se-titulo">
+            <span class="se-num" aria-hidden="true">✓</span>
+            <div>
+                <h2>Carga guardada</h2>
+                <p id="resultadoResumen" class="se-resumen"></p>
+            </div>
+        </div>
         <p id="aplicacion" class="se-nota"></p>
         <div id="resultadoTelefonos" class="se-bloque" hidden>
             <h3>Teléfonos para cargar en SISCOB</h3>
@@ -147,19 +169,30 @@
         </div>
     </section>
 
-    <!-- 5. Historial -->
-    <section class="se-card">
-        <div class="se-encabezado"><h2>Datos ya cargados</h2>
-            <div class="se-acciones"><label class="se-check"><input id="quitarFicticiosHistorial" type="checkbox" checked> Quitar números ficticios</label>
-            <button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button></div></div>
+    <!-- 4. Historial -->
+    <section id="paso4" class="se-card">
+        <div class="se-titulo">
+            <span class="se-num" aria-hidden="true">4</span>
+            <div>
+                <h2>Datos ya cargados</h2>
+                <p>Cargas de Search guardadas. Desde aquí se vuelven a bajar sus teléfonos.</p>
+            </div>
+            <div class="se-acciones">
+                <label class="se-check"><input id="quitarFicticiosHistorial" type="checkbox" checked> Quitar números ficticios</label>
+                <button id="btnRefrescar" type="button" class="se-secundario">Actualizar lista</button>
+            </div>
+        </div>
         <div class="se-tabla-scroll"><table>
             <thead><tr><th>Período</th><th>Carteras de referencia</th><th>Archivo</th><th class="num">DNI</th><th>Usuario</th><th>Última carga</th><th>Teléfonos</th><th></th></tr></thead>
             <tbody id="cargas"><tr><td colspan="8" class="se-vacio">Cargando…</td></tr></tbody>
         </table></div>
     </section>
+
+    <!-- Avisos flotantes: siempre visibles, sin importar dónde esté el usuario en la página -->
+    <div id="mensaje" class="se-avisos-flotantes" aria-live="polite"></div>
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=4ceff92566"></script>
-<script src="../js/search.js?v=833ccb7034"></script>
+<script src="../js/search.js?v=e4e2422e21"></script>
 </body>
 </html>

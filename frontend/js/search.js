@@ -31,11 +31,25 @@ function periodoActualLocal() {
     return `${hoy.getFullYear()}${String(hoy.getMonth() + 1).padStart(2, "0")}`;
 }
 
+// Avisos flotantes (13/12/2026): abajo al centro de la pantalla, siempre visibles aunque el usuario esté más abajo.
+// Los de éxito se van solos a los 6 s; los de error quedan hasta cerrarlos. seMensaje("") limpia los avisos.
 function seMensaje(texto, error = false) {
     const caja = se("mensaje");
+    if (!caja) return;
+    if (!texto) { caja.innerHTML = ""; return; }
+    const aviso = document.createElement("div");
+    aviso.className = `se-aviso${error ? " error" : ""}`;
+    aviso.setAttribute?.("role", error ? "alert" : "status");
+    aviso.innerHTML = `<span>${seEsc(texto)}</span><button type="button" class="se-aviso-cerrar" aria-label="Cerrar aviso">×</button>`;
+    caja.appendChild?.(aviso);
+    if (!error) setTimeout(() => aviso.remove?.(), 6000);
+}
+
+function seEstadoLocal(id, texto, tono = "") {
+    const caja = se(id);
+    if (!caja) return;
     caja.textContent = texto || "";
-    caja.classList.toggle("error", error);
-    caja.hidden = !texto;
+    caja.className = `se-estado${tono ? ` ${tono}` : ""}`;
 }
 
 function seError(error) {
@@ -434,16 +448,18 @@ function sePintarCarterasBI() {
             + "</optgroup>").join("");
     if (actual) se("biCartera").value = actual;
     se("btnBuscarBI").disabled = !seEstado.biConfigurado;
-    se("biEstado").textContent = seEstado.biConfigurado ? ""
-        : "Falta conectar el CRM con la PC de bases internas (variables BI_DB_* en el .env del servidor).";
+    seEstadoLocal("biEstado", seEstado.biConfigurado ? ""
+        : "Falta conectar el CRM con la PC de bases internas (variables BI_DB_* en el .env del servidor).", seEstado.biConfigurado ? "" : "error");
 }
 
 async function seBuscarBI() {
     const idcartera = Number(se("biCartera").value);
     if (!idcartera) { seMensaje("Elige la cartera para buscar en las bases internas.", true); return; }
     se("btnBuscarBI").disabled = true;
+    se("btnBuscarBI").classList.add("ocupado");
     se("biResultado").hidden = true;
-    se("biEstado").textContent = "Buscando en las bases internas…";
+    seMensaje("");
+    seEstadoLocal("biEstado", "Buscando en las bases internas…", "proceso");
     try {
         const r = await sePedir(`${BI_API}/telefonos`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idcartera }) });
@@ -456,12 +472,16 @@ async function seBuscarBI() {
                 <span>${titulo}</span><b>${seNum(o.telefonos)}</b><small>teléfonos · ${seNum(o.dni)} DNI</small></button>`;
         }).join("");
         se("biResultado").hidden = false;
-        se("biEstado").textContent = `Búsqueda en ${seNum(r.SegundosBI)} s. Disponible por ${r.VenceEnHoras} horas.`;
-        seMensaje("");
+        seEstadoLocal("biEstado", `Búsqueda en ${seNum(r.SegundosBI)} s. Disponible por ${r.VenceEnHoras} horas.`, "ok");
+        seMensaje("Búsqueda en bases internas lista: elige qué teléfonos descargar.");
     } catch (error) {
-        se("biEstado").textContent = "";
+        // El error se ve junto al botón (donde está el usuario) y también en el aviso flotante.
+        if (!(error instanceof SesionInvalidaError)) seEstadoLocal("biEstado", error.message || "No se pudo buscar.", "error");
         seError(error);
-    } finally { se("btnBuscarBI").disabled = !seEstado.biConfigurado; }
+    } finally {
+        se("btnBuscarBI").disabled = !seEstado.biConfigurado;
+        se("btnBuscarBI").classList.remove("ocupado");
+    }
 }
 
 async function seDescargarBI(evento) {
@@ -498,6 +518,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     se("cargas").addEventListener("click", seClicHistorial);
     se("btnBuscarBI").addEventListener("click", seBuscarBI);
     se("biOpciones").addEventListener("click", seDescargarBI);
+    se("mensaje").addEventListener("click", evento => {
+        if (evento.target.closest?.(".se-aviso-cerrar")) evento.target.closest(".se-aviso")?.remove?.();
+    });
     try {
         await seCargarLista();
         await seCargarCobertura();
