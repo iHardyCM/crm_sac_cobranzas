@@ -15,6 +15,34 @@ const CATEGORIA_TEXTO = {
 const coEstado = { token: null, archivos: [], entidades: [] };
 const ARCHIVO_TEXTO = { base: "Descargar base", operacion: "Base por operación", control: "Control" };
 const ALCANCE_TEXTO = { TODOS: "Todos los bancos", BANCO: "Banco", CARTERA: "Cartera" };
+// Formato de cada archivo que se sube (lo que el backend reconoce por nombre de columna).
+const FORMATOS = {
+    DEVOLUCIONES: { texto: "Tal como sale de Teleprom: el Excel «Detalles» de un envío (Correo, Estado, Causa, Fecha/Hora) o el .zip de la descarga histórica. No hay que tocarlo." },
+    CORREOS: {
+        texto: "Una columna de documento (DOCUMENTO, NRO_DOCUMENTO, NRO_DOC, DNI o RUC_DNI) y una o más columnas de correo (cualquier nombre que contenga CORREO o MAIL: CORREO, EMAIL_1, EMAIL_2…).",
+        cabecera: ["DOCUMENTO", "CORREO"], nombre: "plantilla_correos.csv"
+    },
+    LISTA_NEGRA: {
+        texto: "DOCUMENTO y/o CORREO (basta uno de los dos por fila) y, si quieres, MOTIVO. Con un banco elegido vale para ese banco; con «Todos los bancos», para todos. Por cartera, agrégalos en Lista negra (4).",
+        cabecera: ["DOCUMENTO", "CORREO", "MOTIVO"], nombre: "plantilla_lista_negra.csv"
+    }
+};
+const coLn = { pagina: 1, total: 0, porPagina: 25, espera: null };
+
+function coPlantilla(cabecera, nombre) {
+    const enlace = document.createElement("a");
+    enlace.href = URL.createObjectURL(new Blob(["\ufeff" + cabecera.join(";") + "\r\n"], { type: "text/csv;charset=utf-8" }));
+    enlace.download = nombre;
+    document.body.appendChild(enlace);
+    enlace.click();
+    setTimeout(() => { URL.revokeObjectURL(enlace.href); enlace.remove(); }, 1000);
+}
+
+function coPintarFormato() {
+    const f = FORMATOS[co("selTipo").value] || {};
+    co("formatoCarga").textContent = f.texto || "";
+    co("btnPlantillaCarga").hidden = !f.cabecera;
+}
 
 function coMensaje(texto, error = false) {
     const caja = co("mensaje");
@@ -175,7 +203,8 @@ async function coCorregirInvalidos() {
 // ---------------------------------------------------------------- buscar y corregir
 function coPintarCorreo(c) {
     const devol = c.devoluciones || [];
-    const fuentes = (c.fuentes || []).map(f => `${f.Fuente} (${coNum(f.Documentos)} doc.)`).join(" · ") || "sin cargas de correos";
+    const fuentes = (c.fuentes || []).map(f => `${f.Fuente} (${coNum(f.Documentos)} doc.)`).join(" · ")
+        || "no está en los archivos cargados; puede venir de la asignación o de las bases internas";
     const chips = [c.sintaxis_ok ? "" : '<span class="co-chip malo">Sintaxis inválida</span>',
         c.correccion && c.correccion.original === c.email ? `<span class="co-chip aviso">Se corrige a ${coEsc(c.correccion.corregido)}</span>` : "",
         c.correccion && c.correccion.corregido === c.email ? `<span class="co-chip bien">Corrección de ${coEsc(c.correccion.original)}</span>` : "",
@@ -187,7 +216,7 @@ function coPintarCorreo(c) {
         ${devol.length ? `<ul class="co-lista">${devol.map(d => `<li><span>${coEsc(CATEGORIA_TEXTO[d.Categoria] || d.Categoria)} · ${coEsc(d.Causa || "")} · ${coEsc(d.Banco)}</span><b>${coNum(d.Veces)} · ${coEsc(coFecha(d.Ultima))}</b></li>`).join("")}</ul>` : ""}
         <div class="co-fila">
             <input class="co-corregir" data-original="${coEsc(c.email)}" placeholder="correo correcto" aria-label="Correo correcto">
-            <button type="button" class="co-secundario" data-corregir="${coEsc(c.email)}">Corregir</button>
+            <button type="button" class="co-secundario co-chico" data-corregir="${coEsc(c.email)}">Corregir</button>
             <button type="button" class="co-link" data-negra="${coEsc(c.email)}">Pasar a lista negra</button>
             ${anular}
         </div>
@@ -274,21 +303,39 @@ function coPintarAlcance() {
     co("campoLnCartera").hidden = alcance !== "CARTERA";
 }
 
-function coPintarListaNegra(filas) {
+function coPintarListaNegra(r) {
+    coLn.total = r.total || 0;
+    coLn.porPagina = r.por_pagina || 25;
+    const filas = r.filas || [];
     co("listaNegra").innerHTML = filas.length ? filas.map(l => `
-        <tr><td>${coEsc(l.Documento || "")}</td><td>${coEsc(l.Email || "")}</td>
-            <td>${coEsc(ALCANCE_TEXTO[l.Alcance] || l.Alcance)}${l.Alcance === "BANCO" ? ` · ${coEsc(l.Banco)}` : l.Alcance === "CARTERA" ? ` · ${coEsc(l.IdCartera)}` : ""}</td>
-            <td>${coEsc(l.Motivo || "")}</td><td>${coEsc(l.Origen)}</td><td>${coEsc(coFecha(l.Fecha))}</td>
+        <tr><td>${coEsc(l.Documento || "—")}${l.Email ? `<small>${coEsc(l.Email)}</small>` : ""}</td>
+            <td>${coEsc(ALCANCE_TEXTO[l.Alcance] || l.Alcance)}${l.Alcance === "BANCO" ? `<small>${coEsc(l.Banco)}</small>` : l.Alcance === "CARTERA" ? `<small>${coEsc(l.IdCartera)}</small>` : ""}</td>
+            <td>${coEsc(l.Motivo || "")}</td>
+            <td>${coEsc(coFecha(l.Fecha))}<small>${coEsc(l.Usuario || "")}${l.Origen !== "MANUAL" ? ` · ${coEsc(l.Origen)}` : ""}</small></td>
             <td>${l.Origen === "MANUAL" ? `<button type="button" class="co-mini" data-levantar="${Number(l.IdListaNegra)}">Levantar</button>` : ""}</td></tr>`).join("")
-        : '<tr><td colspan="7">No hay nadie en lista negra.</td></tr>';
+        : '<tr><td colspan="5">Nada con ese filtro.</td></tr>';
+    const paginas = Math.max(1, Math.ceil(coLn.total / coLn.porPagina));
+    co("lnPagina").textContent = `Página ${coLn.pagina} de ${paginas}`;
+    co("lnAnterior").disabled = coLn.pagina <= 1;
+    co("lnSiguiente").disabled = coLn.pagina >= paginas;
+    co("lnConteo").textContent = `${coNum(coLn.total)} con este filtro · ${coNum(r.manuales)} agregados aquí · ${coNum(r.por_archivo)} por archivo.`;
 }
 
 async function coCargarListaNegra() {
+    const params = new URLSearchParams({
+        q: co("lnBuscar").value.trim(), alcance: co("lnFiltroAlcance").value,
+        origen: co("lnFiltroOrigen").value, pagina: String(coLn.pagina)
+    });
     try {
-        coPintarListaNegra(await coPedir(`${CORREOS_API}/lista-negra`));
+        coPintarListaNegra(await coPedir(`${CORREOS_API}/lista-negra?${params}`));
     } catch (error) {
-        co("listaNegra").innerHTML = `<tr><td colspan="7">${coEsc(error.message)}</td></tr>`;
+        co("listaNegra").innerHTML = `<tr><td colspan="5">${coEsc(error.message)}</td></tr>`;
     }
+}
+
+function coFiltrarListaNegra() {
+    clearTimeout(coLn.espera);
+    coLn.espera = setTimeout(() => { coLn.pagina = 1; coCargarListaNegra(); }, 350);
 }
 
 async function coAgregarListaNegra() {
@@ -304,6 +351,7 @@ async function coAgregarListaNegra() {
         });
         coEstadoLocal("estadoListaNegra", "Agregado. Sale desde la próxima base que armes.", "ok");
         ["lnDocumento", "lnEmail", "lnMotivo"].forEach(id => { co(id).value = ""; });
+        coLn.pagina = 1;
         await coCargarListaNegra();
     } catch (error) {
         coEstadoLocal("estadoListaNegra", error.message, "error");
@@ -444,9 +492,10 @@ function coPintarEntidades() {
     const tipo = co("selTipo").value;
     const remitente = tipo === "DEVOLUCIONES"
         ? `<option value=""${actual === "" ? " selected" : ""}>Según el remitente (descarga histórica)</option>` : "";
-    // Correos de la persona (Search, otra base general): valen para todos los bancos. Va al final para no elegirlo sin querer.
-    const todos = tipo === "CORREOS"
-        ? `<option value=""${actual === "" ? " selected" : ""}>Todos los bancos (Search u otra base general)</option>` : "";
+    // Correos de la persona (Search, otra base general) o lista negra general: valen para todos los bancos.
+    // Va al final para no elegirlo sin querer.
+    const todos = tipo === "CORREOS" || tipo === "LISTA_NEGRA"
+        ? `<option value=""${actual === "" ? " selected" : ""}>Todos los bancos${tipo === "CORREOS" ? " (Search u otra base general)" : ""}</option>` : "";
     co("selEntidad").innerHTML = remitente + coEstado.entidades.map(e => {
         const carteras = (e.carteras_detalle || []).map(c => c.id).join(", ");
         return `<option value="${Number(e.id)}"${String(e.id) === actual ? " selected" : ""}>${coEsc(e.codigo)}${carteras ? ` (${coEsc(carteras)})` : ""}</option>`;
@@ -476,12 +525,24 @@ function coIniciar() {
     co("lnAlcance").addEventListener("change", coPintarAlcance);
     co("btnListaNegra").addEventListener("click", coAgregarListaNegra);
     co("listaNegra").addEventListener("click", e => { const id = e.target?.dataset?.levantar; if (id) coLevantar(Number(id)); });
+    co("lnBuscar").addEventListener("input", coFiltrarListaNegra);
+    co("lnFiltroAlcance").addEventListener("change", coFiltrarListaNegra);
+    co("lnFiltroOrigen").addEventListener("change", coFiltrarListaNegra);
+    co("lnAnterior").addEventListener("click", () => { coLn.pagina = Math.max(1, coLn.pagina - 1); coCargarListaNegra(); });
+    co("lnSiguiente").addEventListener("click", () => { coLn.pagina += 1; coCargarListaNegra(); });
+    co("btnPlantillaCarga").addEventListener("click", () => {
+        const f = FORMATOS[co("selTipo").value];
+        if (f?.cabecera) coPlantilla(f.cabecera, f.nombre);
+    });
+    co("btnPlantillaCorrecciones").addEventListener("click", () => coPlantilla(["CORREO_ORIGINAL", "CORREO_CORREGIDO"], "plantilla_correcciones.csv"));
+    coPintarFormato();
     coPintarAlcance();
     co("btnRevisar").addEventListener("click", coRevisar);
     co("btnGuardar").addEventListener("click", coGuardar);
     co("selTipo").addEventListener("change", () => {
         co("campoFuente").hidden = co("selTipo").value !== "CORREOS";
         coPintarEntidades();
+        coPintarFormato();
         co("btnGuardar").disabled = true;
         co("previa").hidden = true;
     });

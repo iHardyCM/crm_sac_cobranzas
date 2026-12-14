@@ -9,7 +9,7 @@
 .co-page *,.co-page *::before,.co-page *::after{box-sizing:border-box}
 .co-cabecera h1{font-size:24px;line-height:1.2;margin:0 0 4px;letter-spacing:-.02em}
 .co-cabecera p{margin:0;color:var(--co-muted)}
-.co-par{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(360px,1fr);gap:18px;align-items:start}
+.co-par{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(360px,1fr);gap:18px;align-items:stretch}
 .co-card{background:#fff;border:1px solid var(--co-line);border-radius:14px;padding:20px 22px;box-shadow:0 8px 24px rgba(18,45,72,.05);min-width:0}
 .co-titulo{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px}
 .co-num{flex:0 0 auto;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--co-blue);color:#fff;font-size:12px;font-weight:700}
@@ -52,7 +52,15 @@
 .co-crece{flex:1 1 260px}.co-crece input{width:100%!important}
 .co-tabla-alta{max-height:340px;overflow:auto}
 .co-tabla-alta thead th{position:sticky;top:0;background:#fff}
-.co-page td input.co-corregir{border:1px solid #c5d3e1;border-radius:7px;padding:4px 7px;font:inherit;font-size:13px;width:240px}
+.co-page input.co-corregir{border:1px solid #c5d3e1;border-radius:8px;padding:6px 10px;font:inherit;font-size:13.5px;min-height:34px;color:var(--co-ink)}
+.co-page td input.co-corregir{width:240px;min-height:30px;padding:4px 8px}
+.co-correo .co-fila{flex-wrap:nowrap;align-items:center;gap:8px}.co-correo .co-fila input.co-corregir{flex:1 1 auto;min-width:0}
+.co-page button.co-chico{min-height:34px;padding:6px 12px;font-size:13px}
+.co-formato{display:flex;gap:6px 14px;align-items:baseline;flex-wrap:wrap;background:#f6f9fc;border:1px solid #e5ecf2;border-radius:10px;padding:9px 12px;margin-top:12px}
+.co-formato p{font-size:12.5px;margin:0;flex:1 1 260px}.co-formato p:empty{display:none}
+.co-filtros .co-campo select{min-width:130px}
+.co-tabla-ln td{white-space:normal;vertical-align:top}.co-tabla-ln td small{display:block;color:var(--co-muted);word-break:break-all}
+.co-paginas{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12.5px;color:var(--co-muted)}
 .co-page td input.co-corregir.sugerido{background:#f2fbf3;border-color:#8cc79a}
 .co-busqueda{display:grid;gap:10px;margin-top:12px}.co-busqueda:empty{display:none}
 .co-correo{border:1px solid #e1e9f1;border-radius:12px;padding:12px 14px;display:grid;gap:6px}

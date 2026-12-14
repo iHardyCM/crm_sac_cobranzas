@@ -269,9 +269,12 @@ async def correcciones_archivo(archivo: UploadFile = File(...), confirmar: Optio
 
 
 @router.get("/lista-negra")
-async def lista_negra(usuario: Dict = Usuario):
+async def lista_negra(q: str = "", alcance: str = "", origen: str = "MANUAL", pagina: int = 1,
+                      usuario: Dict = Usuario):
+    """De 25 en 25; por defecto solo las altas manuales (las listas por archivo pueden ser de miles)."""
     _exigir_perfil(usuario)
-    return await _correr("lista negra", usuario, lambda conn: gestion.listar_lista_negra(conn))
+    return await _correr("lista negra", usuario,
+                         lambda conn: gestion.pagina_lista_negra(conn, q, alcance, origen, pagina))
 
 
 @router.post("/lista-negra")

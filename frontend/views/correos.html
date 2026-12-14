@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/correos.css?v=4503b698fc">
+    <link rel="stylesheet" href="../css/correos.css?v=cbdf0c3abd">
 </head>
 <body>
 <main class="co-page">
@@ -100,6 +100,10 @@
                 <label class="co-campo">Archivo <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv,.zip"></label>
                 <label class="co-campo" id="campoHoja" hidden>Hoja <select id="selHoja"></select></label>
             </div>
+            <div class="co-formato">
+                <p id="formatoCarga"></p>
+                <button type="button" class="co-link" id="btnPlantillaCarga" hidden>Descargar plantilla</button>
+            </div>
             <div class="co-acciones">
                 <button id="btnRevisar" type="button" class="co-secundario">Revisar archivo</button>
                 <button id="btnGuardar" type="button" disabled>Guardar carga</button>
@@ -125,7 +129,10 @@
             </div>
             <div id="resultadoBuscar" class="co-busqueda" aria-live="polite"></div>
             <h3>Correcciones por archivo</h3>
-            <p class="co-ayuda">Columna A el correo original, columna B el corregido (con o sin cabecera). Valen para todos los bancos.</p>
+            <div class="co-formato">
+                <p>Primera hoja, dos columnas: <b>A = CORREO_ORIGINAL</b> y <b>B = CORREO_CORREGIDO</b>. Se leen por posición: la cabecera es opcional y puede llamarse de otra forma. Valen para todos los bancos.</p>
+                <button type="button" class="co-link" id="btnPlantillaCorrecciones">Descargar plantilla</button>
+            </div>
             <div class="co-fila">
                 <label class="co-campo">Archivo <input id="archivoCorrecciones" type="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
                 <button id="btnRevisarCorrecciones" type="button" class="co-secundario">Revisar</button>
@@ -163,10 +170,31 @@
                 <button id="btnListaNegra" type="button">Agregar</button>
             </div>
             <span id="estadoListaNegra" class="co-estado" role="status"></span>
-            <div class="co-tabla co-tabla-alta" style="margin-top:12px"><table>
-                <thead><tr><th>Documento</th><th>Correo</th><th>Alcance</th><th>Motivo</th><th>Origen</th><th>Fecha</th><th></th></tr></thead>
-                <tbody id="listaNegra"><tr><td colspan="7">Cargando…</td></tr></tbody>
+            <h3>En lista negra</h3>
+            <div class="co-fila co-filtros">
+                <label class="co-campo co-crece">Buscar <input id="lnBuscar" type="search" placeholder="Documento o correo" maxlength="320"></label>
+                <label class="co-campo">Alcance
+                    <select id="lnFiltroAlcance">
+                        <option value="">Todos</option><option value="CARTERA">Cartera</option>
+                        <option value="BANCO">Banco</option><option value="TODOS">Todos los bancos</option>
+                    </select>
+                </label>
+                <label class="co-campo">Origen
+                    <select id="lnFiltroOrigen">
+                        <option value="MANUAL">Agregados aquí</option><option value="ARCHIVO">Por archivo</option><option value="TODOS">Todos</option>
+                    </select>
+                </label>
+            </div>
+            <p id="lnConteo" class="co-ayuda"></p>
+            <div class="co-tabla"><table class="co-tabla-ln">
+                <thead><tr><th>Cliente</th><th>Alcance</th><th>Motivo</th><th>Alta</th><th></th></tr></thead>
+                <tbody id="listaNegra"><tr><td colspan="5">Cargando…</td></tr></tbody>
             </table></div>
+            <div class="co-paginas">
+                <button type="button" class="co-secundario co-chico" id="lnAnterior">Anterior</button>
+                <span id="lnPagina"></span>
+                <button type="button" class="co-secundario co-chico" id="lnSiguiente">Siguiente</button>
+            </div>
         </section>
     </div>
 
@@ -189,6 +217,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=efc1ebe99d"></script>
+<script src="../js/correos.js?v=2297e5ca73"></script>
 </body>
 </html>

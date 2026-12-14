@@ -168,7 +168,7 @@ def levantar_lista_negra(conn, id_lista: int, usuario: str) -> bool:
 
 def listar_lista_negra(conn, email: Optional[str] = None, clave_doc: Optional[str] = None,
                        emails: Optional[List[str]] = None, limite: int = 300) -> List[Dict[str, Any]]:
-    """Entradas activas (manuales y de archivos vigentes). Con email / documento, solo las que lo tocan."""
+    """Entradas activas (manuales y de archivos vigentes) que tocan un correo o un documento (buscador)."""
     filtros, params = [], {"n": max(1, min(int(limite), 1000))}
     if email:
         filtros.append("l.Email = :e")
@@ -179,17 +179,60 @@ def listar_lista_negra(conn, email: Optional[str] = None, clave_doc: Optional[st
     if emails:
         filtros.append("l.Email IN :es")
         params["es"] = emails
-    where = f"AND ({' OR '.join(filtros)})" if filtros else ""
-    sql = text(f"""
-        SELECT TOP (:n) l.IdListaNegra, l.Documento, l.Email, ISNULL(l.Alcance, 'BANCO') AS Alcance,
-               ISNULL(en.Codigo, '') AS Banco, l.IdCartera, l.Motivo,
-               CASE WHEN l.IdCarga IS NULL THEN 'MANUAL' ELSE CONCAT('ARCHIVO · carga ', l.IdCarga) END AS Origen,
-               ISNULL(l.Usuario, k.Usuario) AS Usuario, ISNULL(l.FechaAlta, k.FechaCarga) AS Fecha
-        FROM correo.ListaNegra AS l
-        LEFT JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga
-        LEFT JOIN ControlCobranza.bl.Entidad AS en ON en.IdEntidad = ISNULL(l.IdEntidad, k.IdEntidad)
-        WHERE l.Activo = 1 AND (l.IdCarga IS NULL OR k.Estado = 'VIGENTE') {where}
-        ORDER BY ISNULL(l.FechaAlta, k.FechaCarga) DESC""")
+    if not filtros:
+        return []
+    sql = text(SQL_LISTA + f" AND ({' OR '.join(filtros)}) ORDER BY ISNULL(l.FechaAlta, k.FechaCarga) DESC")
     if emails:
         sql = sql.bindparams(_expandir("es"))
     return _fechas(conn.execute(sql, params).mappings().all())
+
+
+SQL_LISTA = """
+    SELECT TOP (:n) l.IdListaNegra, l.Documento, l.Email, ISNULL(l.Alcance, 'BANCO') AS Alcance,
+           ISNULL(en.Codigo, '') AS Banco, l.IdCartera, l.Motivo,
+           CASE WHEN l.IdCarga IS NULL THEN 'MANUAL' ELSE CONCAT('ARCHIVO · carga ', l.IdCarga) END AS Origen,
+           ISNULL(l.Usuario, k.Usuario) AS Usuario, ISNULL(l.FechaAlta, k.FechaCarga) AS Fecha
+    FROM correo.ListaNegra AS l
+    LEFT JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga
+    LEFT JOIN ControlCobranza.bl.Entidad AS en ON en.IdEntidad = ISNULL(l.IdEntidad, k.IdEntidad)
+    WHERE l.Activo = 1 AND (l.IdCarga IS NULL OR k.Estado = 'VIGENTE')"""
+
+POR_PAGINA = 25
+
+
+def pagina_lista_negra(conn, q: Optional[str] = None, alcance: Optional[str] = None, origen: str = "MANUAL",
+                       pagina: int = 1) -> Dict[str, Any]:
+    """Tabla de la pantalla: por defecto solo las altas manuales, de 25 en 25, con filtro por documento o correo,
+    alcance y origen (MANUAL · ARCHIVO · TODOS). Las listas por archivo pueden ser de miles: se cuentan aparte."""
+    verificar_fase1c(conn)
+    condiciones, params = [], {}
+    q = (q or "").strip()
+    if q:
+        if "@" in q:
+            condiciones.append("l.Email LIKE :q")
+            params["q"] = f"%{email_norm(q)}%"
+        else:
+            condiciones.append("(l.Clave = :k OR l.Documento LIKE :q OR l.Email LIKE :q)")
+            params.update(k=clave(q), q=f"%{q}%")
+    if (alcance or "").upper() in ALCANCES:
+        condiciones.append("ISNULL(l.Alcance, 'BANCO') = :a")
+        params["a"] = alcance.upper()
+    origen = (origen or "MANUAL").upper()
+    if origen == "MANUAL":
+        condiciones.append("l.IdCarga IS NULL")
+    elif origen == "ARCHIVO":
+        condiciones.append("l.IdCarga IS NOT NULL")
+    extra = "".join(f" AND {c}" for c in condiciones)
+    base = """FROM correo.ListaNegra AS l LEFT JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga
+              WHERE l.Activo = 1 AND (l.IdCarga IS NULL OR k.Estado = 'VIGENTE')"""
+    total = int(conn.execute(text(f"SELECT COUNT(*) {base}{extra}"), params).scalar() or 0)
+    conteo = conn.execute(text(f"""SELECT SUM(CASE WHEN l.IdCarga IS NULL THEN 1 ELSE 0 END),
+                                          SUM(CASE WHEN l.IdCarga IS NULL THEN 0 ELSE 1 END) {base}""")).fetchall()
+    manuales, por_archivo = (conteo[0] if conteo else (0, 0))
+    pagina = max(1, int(pagina or 1))
+    filas = _fechas(conn.execute(text(SQL_LISTA.replace("TOP (:n) ", "") + extra
+                                      + " ORDER BY ISNULL(l.FechaAlta, k.FechaCarga) DESC, l.IdListaNegra DESC"
+                                      + " OFFSET :o ROWS FETCH NEXT :n ROWS ONLY"),
+                                 dict(params, o=(pagina - 1) * POR_PAGINA, n=POR_PAGINA)).mappings().all())
+    return {"filas": filas, "total": total, "pagina": pagina, "por_pagina": POR_PAGINA,
+            "manuales": int(manuales or 0), "por_archivo": int(por_archivo or 0)}

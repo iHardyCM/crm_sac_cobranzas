@@ -18,6 +18,9 @@ class _Res:
     def scalar(self):
         return self._e
 
+    def first(self):
+        return self._f[0] if self._f else None
+
     def mappings(self):
         return self
 
@@ -37,6 +40,10 @@ class _Conn:
             return _Res(escalar=1)
         if q.startswith("INSERT INTO correo.ListaNegra"):
             return _Res(escalar=15)
+        if q.startswith("SELECT COUNT(*)"):
+            return _Res(escalar=40)
+        if q.startswith("SELECT SUM("):
+            return _Res([(40, 9000)])
         return _Res()
 
 
@@ -105,3 +112,25 @@ def test_buscar_por_documento_y_correo():
     assert r["tipo"] == "DOCUMENTO" and r["clave"] == cs.clave("1234567") and r["correos"] == []
     with pytest.raises(cs.CorreosInvalido):
         g.buscar(conn, "a")
+
+
+def test_pagina_de_lista_negra_solo_manuales_y_filtros():
+    conn = _Conn()
+    r = g.pagina_lista_negra(conn, q="1234567", alcance="cartera", pagina=2)
+    assert r["total"] == 40 and r["manuales"] == 40 and r["por_archivo"] == 9000 and r["por_pagina"] == 25
+    q, p = next((q, p) for q, p in conn.llamadas if "OFFSET" in q)
+    assert "l.IdCarga IS NULL" in q and "= :a" in q and p["o"] == 25 and p["a"] == "CARTERA" and p["k"] == cs.clave("1234567")
+
+
+def test_lista_negra_por_archivo_sin_banco_vale_para_todos():
+    conn = _Conn()
+    df = pd.DataFrame({"DNI": ["1234567", ""], "CORREO": ["a@x.com", "b@x.com"], "MOTIVO": ["Pedido banco", None]})
+    salida = io.BytesIO()
+    df.to_excel(salida, index=False)
+    conn_ok = type("C", (_Conn,), {"execute": lambda self, sql, params=None: (
+        _Res(escalar=3) if str(sql).strip().startswith("INSERT INTO correo.Carga") else
+        _Res() if "HashArchivo = :h" in str(sql) else _Conn.execute(self, sql, params))})()
+    r = cs.guardar(conn_ok, "LISTA_NEGRA", None, "bl.xlsx", salida.getvalue(), "4")
+    ins = next(p for q, p in conn_ok.llamadas if q.startswith("INSERT INTO correo.ListaNegra"))
+    assert r["filas_guardadas"] == 2 and all(f["Alcance"] == "TODOS" and f["IdEntidad"] is None for f in ins)
+    assert ins[0]["Motivo"] == "Pedido banco" and ins[1]["Motivo"] is None and ins[1]["Documento"] is None

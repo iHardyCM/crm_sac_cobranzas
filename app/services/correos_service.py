@@ -269,17 +269,21 @@ def preparar(tipo: str, hojas: Dict[str, pd.DataFrame], hoja: Optional[str] = No
             if tipo == "LISTA_NEGRA" and not doc and not mails:
                 ignoradas.append(nombre)
                 continue
+            col_motivo = _columna(df, ("MOTIVO", "OBSERVACION", "COMENTARIO")) if tipo == "LISTA_NEGRA" else None
             for _, r in df.iterrows():
                 total += 1
                 d = documento_texto(r[doc]) if doc else ""
+                motivo = email_norm(r[col_motivo]) and str(r[col_motivo]).strip()[:200] if col_motivo else None
                 emails = [e for e in (email_norm(r[m]) for m in mails) if "@" in e] or [""]
                 for e in emails:
                     if tipo == "CORREOS" and (not d or not e):
                         continue
                     if tipo == "LISTA_NEGRA" and not d and not e:
                         continue
-                    otras.append({"Documento": d[:30] or None, "Clave": clave(d)[:30] if d else None,
-                                  "Email": e[:320] or None})
+                    fila = {"Documento": d[:30] or None, "Clave": clave(d)[:30] if d else None, "Email": e[:320] or None}
+                    if tipo == "LISTA_NEGRA":
+                        fila["Motivo"] = motivo or None
+                    otras.append(fila)
         usadas.append(nombre)
     if not usadas:
         faltan = ("Correo y Estado" if tipo == "DEVOLUCIONES" else
@@ -379,8 +383,8 @@ def guardar(conn, tipo: str, id_entidad: Optional[int], archivo: str, contenido:
             raise CorreosInvalido("Hay filas sin banco: elige el banco del archivo"
                                   + (f" o registra estos remitentes: {', '.join(desconocidos)}." if desconocidos else "."))
         filas = filas.assign(IdEntidad=entidad)
-    elif id_entidad is None and tipo == "LISTA_NEGRA":
-        raise CorreosInvalido("Elige el banco de la lista negra.")
+    elif tipo == "LISTA_NEGRA":
+        verificar_fase1c(conn)     # sin banco elegido = para todos los bancos (fase 1c)
     huella = hashlib.sha256(contenido).hexdigest()
     hojas_txt = ", ".join(p["resumen"]["hojas_usadas"])[:400]
     repetida = conn.execute(text("""
@@ -401,10 +405,17 @@ def guardar(conn, tipo: str, id_entidad: Optional[int], archivo: str, contenido:
     if tipo == "DEVOLUCIONES":
         guardadas = _insertar_devoluciones(conn, id_carga, filas)
     else:
-        registros = [dict(f, IdCarga=id_carga) for f in filas.where(pd.notna(filas), None).to_dict("records")]
-        tabla = "correo.CorreoArchivo" if tipo == "CORREOS" else "correo.ListaNegra"
-        conn.execute(text(f"INSERT INTO {tabla} (IdCarga, Documento, Clave, Email) "
-                          "VALUES (:IdCarga, :Documento, :Clave, :Email)"), registros)
+        registros = [dict(f, IdCarga=id_carga) for f in filas.astype(object).where(pd.notna(filas), None).to_dict("records")]
+        if tipo == "CORREOS":
+            conn.execute(text("INSERT INTO correo.CorreoArchivo (IdCarga, Documento, Clave, Email) "
+                              "VALUES (:IdCarga, :Documento, :Clave, :Email)"), registros)
+        else:
+            alcance = "BANCO" if id_entidad is not None else "TODOS"
+            conn.execute(text("""
+                INSERT INTO correo.ListaNegra (IdCarga, Documento, Clave, Email, Motivo, Alcance, IdEntidad, Usuario)
+                VALUES (:IdCarga, :Documento, :Clave, :Email, :Motivo, :Alcance, :IdEntidad, :Usuario)"""),
+                [dict(r, Alcance=alcance, IdEntidad=int(id_entidad) if id_entidad is not None else None,
+                      Usuario=str(usuario)[:20]) for r in registros])
         guardadas = len(registros)
     conn.execute(text("UPDATE correo.Carga SET FilasGuardadas = :g WHERE IdCarga = :c"), {"g": guardadas, "c": id_carga})
     return dict(p["resumen"], id_carga=id_carga, filas_guardadas=guardadas,
@@ -448,7 +459,7 @@ def guardar_correos(conn, filas: pd.DataFrame, fuente: str, archivo: str, usuari
 def listar_cargas(conn, limite: int = 100) -> List[Dict[str, Any]]:
     filas = conn.execute(text("""
         SELECT TOP (:n) k.IdCarga, k.Tipo, k.IdEntidad,
-               ISNULL(e.Codigo, CASE WHEN k.Tipo = 'CORREOS' THEN 'TODOS' ELSE 'SEGÚN REMITENTE' END) AS Entidad, k.Fuente, k.Archivo, k.Hojas,
+               ISNULL(e.Codigo, CASE WHEN k.Tipo = 'DEVOLUCIONES' THEN 'SEGÚN REMITENTE' ELSE 'TODOS' END) AS Entidad, k.Fuente, k.Archivo, k.Hojas,
                k.Filas, k.FilasGuardadas, k.Usuario, k.FechaCarga, k.Estado
         FROM correo.Carga AS k
         LEFT JOIN ControlCobranza.bl.Entidad AS e ON e.IdEntidad = k.IdEntidad
