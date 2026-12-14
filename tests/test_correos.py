@@ -30,9 +30,66 @@ def _excel(hojas):
     ("Envío exitoso", "Marcado_como_SPAM", cs.SPAM),
     ("Inválido", None, cs.INVALIDO),
     ("Envío fallido", "Causa_Nueva", cs.OTRO),
+    ("Envio_Exitoso", "Marcado_como_SPAM", cs.SPAM),       # formato de la descarga histórica
+    ("Envio_Fallido", "Mailbox_Notfound", cs.PERMANENTE),
+    ("Invalido", None, cs.INVALIDO),
+    ("Envio_Exitoso", None, cs.EXITO),
 ])
 def test_categoria_de_cada_causa(estado, causa, categoria):
     assert cs.categoria(estado, causa) == categoria
+
+
+def test_categorias_por_columnas_igual_que_una_por_una():
+    estado = pd.Series(["Envio_Exitoso", "Envio_Fallido", "Invalido", "Envío fallido", "Envío exitoso", "Envio_Exitoso"])
+    causa = pd.Series(["Abierto_por_Destinatario", "Soft_Bounce", None, "Causa_Nueva", "Esperando_Entrega", None])
+    assert list(cs.categorias(estado, causa)) == [cs.categoria(e, c) for e, c in zip(estado, causa)]
+
+
+HISTORICO = (
+    "Id;Nombre_Cliente;Nombre_base;Fecha_Hora(America/Lima);Fecha_Hora_Resultado(America/Lima);Mail_Remitente;"
+    "Mail_Destino;Resultado;Detalle_Causa;Nombre_Contacto;Apellido_Contacto;Url;Dato_1;Dato_2;Dato_3;Dato4\r\n"
+    "1431504984;BIZNESCOB;2810 MAIL SIP;2/11/2026 10:03:03;2/11/2026 10:03:03;supervisor.sip@biznescob.pe;"
+    "Ceili@Gmail.com;Envio_Exitoso;Abierto_por_Destinatario;CEILI;;;40026635;4040719008117664;1278.44;\r\n"
+    "1456120699;BIZNESCOB;117 2311_0909_MAIL;23/11/2026 9:10:00;23/11/2026 9:10:00;supervisor.interbank@biznescob.pe;"
+    "davila@gmail.com;Envio_Exitoso;Marcado_como_SPAM;ELVIA;;;16678827;;;\r\n"
+    "1435374441;BIZNESCOB;0411 MAIL IBK;4/11/2026 11:40:46;4/11/2026 11:40:46;supervisor.interbank@biznescob.pe;"
+    "noria@movistar.pe;Invalido;;;;;;;;\r\n"
+    "1500000001;BIZNESCOB;X;5/12/2026 8:00:00;5/12/2026 8:00:00;nuevo@biznescob.pe;z@x.com;Envio_Fallido;Mailbox_Full;;;;;;;\r\n"
+)
+
+
+def _zip_historico():
+    salida = io.BytesIO()
+    lineas = HISTORICO.split("\r\n")
+    with zipfile.ZipFile(salida, "w") as z:
+        z.writestr("2795-1-EMAIL_Full.csv", HISTORICO.encode("utf-8"))
+        z.writestr("2795-1-EMAIL_0.csv", "\r\n".join(lineas[:3]).encode("utf-8"))   # partes: se ignoran
+        z.writestr("2795-1-EMAIL_1.csv", "\r\n".join([lineas[0]] + lineas[3:]).encode("utf-8"))
+    return salida.getvalue()
+
+
+def test_descarga_historica_zip_usa_el_full_y_no_lee_los_datos():
+    hojas = cs.leer_hojas(_zip_historico(), "2795-1-EMAIL.zip")
+    assert list(hojas) == ["2795-1-EMAIL_Full.csv"]
+    assert not any(c.upper().startswith("DATO") for c in hojas["2795-1-EMAIL_Full.csv"].columns)
+    p = cs.preparar("DEVOLUCIONES", hojas)
+    f = p["filas"].set_index("Email")
+    assert len(f) == 4 and f.loc["ceili@gmail.com", "Categoria"] == cs.EXITO
+    assert f.loc["davila@gmail.com", "Categoria"] == cs.SPAM and f.loc["noria@movistar.pe", "Categoria"] == cs.INVALIDO
+    assert f.loc["davila@gmail.com", "IdTeleprom"] == 1456120699 and f.loc["davila@gmail.com", "Base"] == "117 2311_0909_MAIL"
+    assert f.loc["ceili@gmail.com", "FechaHora"].day == 2 and f.loc["ceili@gmail.com", "FechaHora"].month == 11
+    assert f.loc["ceili@gmail.com", "Remitente"] == "supervisor.sip@biznescob.pe"
+    assert p["resumen"]["por_remitente"]["supervisor.interbank@biznescob.pe"] == 2
+    assert (p["resumen"]["desde"], p["resumen"]["hasta"]) == ("2026-11-02", "2026-12-05")
+
+
+def test_banco_por_remitente():
+    filas = cs.preparar("DEVOLUCIONES", cs.leer_hojas(_zip_historico(), "h.zip"))["filas"]
+    mapa = {"supervisor.sip@biznescob.pe": 4, "supervisor.interbank@biznescob.pe": 3}
+    entidad, desconocidos = cs.entidades_por_remitente(filas, mapa, None)
+    assert desconocidos == ["nuevo@biznescob.pe"] and entidad.isna().sum() == 1
+    entidad, _ = cs.entidades_por_remitente(filas, mapa, 3)          # con banco elegido: completa el desconocido
+    assert list(entidad) == [4, 3, 3, 3]
 
 
 def test_desuscrito_y_spam_solo_para_su_banco():
@@ -52,7 +109,8 @@ def test_devoluciones_lee_las_hojas_con_correo_y_estado():
     p = cs.preparar("DEVOLUCIONES", cs.leer_hojas(contenido, "x.xlsx"))
     assert p["resumen"]["hojas_usadas"] == ["Fallido", "Invalido"] and p["resumen"]["hojas_ignoradas"] == ["Hoja1"]
     f = p["filas"].set_index("Email")
-    assert f.loc["x@gmail.com", "Categoria"] == cs.TEMPORAL and f.loc["x@gmail.com", "Documento"] == "44104575"
+    # Las columnas Dato no se leen: cada envío las usa para otra cosa (Hardy, 14/12/2026)
+    assert f.loc["x@gmail.com", "Categoria"] == cs.TEMPORAL and pd.isna(f.loc["x@gmail.com", "Documento"])
     assert f.loc["y@b.com", "Categoria"] == cs.DESUSCRITO
     assert f.loc["juan_oca a@hotmail.com", "Categoria"] == cs.INVALIDO
     assert f.loc["x@gmail.com", "FechaHora"].month == 9                       # día primero (03/09 = 3 de setiembre)
@@ -191,3 +249,52 @@ def test_archivos_mibanco_cliente_y_operacion():
     assert cliente.to_dict("records") == [{"DOCUMENTO": "00000620", "EMAIL": "a@x.com", "NOMBRE": "A",
                                            "DEUDA_TOTAL": "150", "CAPITAL": "130"}]
     assert list(operacion.OPERACION) == ["1", "2"] and list(operacion.CAPITAL) == ["90", "40"]
+
+
+class _Res:
+    def __init__(self, filas=(), escalar=None, rowcount=0):
+        self._f, self._e, self.rowcount = list(filas), escalar, rowcount
+
+    def fetchall(self):
+        return self._f
+
+    def first(self):
+        return self._f[0] if self._f else None
+
+    def scalar(self):
+        return self._e
+
+
+class _Conn:
+    def __init__(self):
+        self.sql, self.lotes = [], []
+
+    def execute(self, sql, params=None):
+        q = " ".join(str(sql).split())
+        self.sql.append(q)
+        if "FROM ControlCobranza.bl.Entidad" in q:
+            return _Res([(1,)])
+        if "FROM correo.Remitente" in q:
+            return _Res([("supervisor.sip@biznescob.pe", 4), ("supervisor.interbank@biznescob.pe", 3)])
+        if q.startswith("INSERT INTO correo.Carga"):
+            return _Res(escalar=7)
+        if q.startswith("INSERT INTO #dev"):
+            self.lotes.append(params)
+        if q.startswith("INSERT INTO correo.Devolucion"):
+            return _Res(rowcount=3)
+        return _Res()
+
+
+def test_guardar_historico_por_remitente_y_sin_repetir_ids():
+    conn = _Conn()
+    with pytest.raises(cs.CorreosInvalido, match="nuevo@biznescob.pe"):      # remitente sin banco y sin banco elegido
+        cs.guardar(conn, "DEVOLUCIONES", None, "h.zip", _zip_historico(), "40000000")
+    conn = _Conn()
+    r = cs.guardar(conn, "DEVOLUCIONES", 3, "h.zip", _zip_historico(), "40000000")
+    assert r["id_carga"] == 7 and r["filas_guardadas"] == 3 and r["filas_ya_cargadas"] == 1
+    assert r["remitentes_sin_banco"] == ["nuevo@biznescob.pe"]
+    filas = conn.lotes[0]
+    assert {f["Email"]: f["IdEntidad"] for f in filas} == {"ceili@gmail.com": 4, "davila@gmail.com": 3,
+                                                           "noria@movistar.pe": 3, "z@x.com": 3}
+    assert all(isinstance(f["IdTeleprom"], int) for f in filas)
+    assert "NOT EXISTS" in next(q for q in conn.sql if q.startswith("INSERT INTO correo.Devolucion"))

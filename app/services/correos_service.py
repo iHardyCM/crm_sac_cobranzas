@@ -22,8 +22,10 @@ import hashlib
 import io
 import logging
 import re
+import zipfile
 from dataclasses import dataclass, field
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import pandas as pd
@@ -94,7 +96,7 @@ CATEGORIA_CAUSA = {
     "MAILBOX_FULL": TEMPORAL, "SOFT_BOUNCE": TEMPORAL, "TRANSIENT_BOUNCE": TEMPORAL,
     "RECHAZADO_POR_DESTINO": PERMANENTE, "MAILBOX_NOTFOUND": PERMANENTE, "DNS_FAIL": PERMANENTE,
     "RECHAZADO_POR_ORIGEN": PERMANENTE, "MAIL_BLOCK_GENERAL": PERMANENTE, "MAIL_BLOCK_KNOWN_SPAMMER": PERMANENTE,
-    "MAIL_BLOCK_RELAY_DENIED": PERMANENTE,
+    "MAIL_BLOCK_RELAY_DENIED": PERMANENTE, "MAIL_BLOCK_SPAM": PERMANENTE,
     "DESUSCRIPTO": DESUSCRITO, "MARCADO_COMO_SPAM": SPAM,
 }
 QUITAN_PARA_TODOS = {PERMANENTE, INVALIDO, OTRO, TEMPORAL}
@@ -104,6 +106,20 @@ QUITAN_PARA_SU_ENTIDAD = {DESUSCRITO, SPAM}
 def _sin_tildes(t: str) -> str:
     import unicodedata
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+def categorias(estado: pd.Series, causa: pd.Series) -> pd.Series:
+    """Versión por columnas de categoria() (el histórico de Teleprom trae cerca de un millón de filas)."""
+    cau = causa.fillna("").astype(str).str.strip().str.upper()
+    est = estado.fillna("").astype(str).map(_sin_tildes).str.strip().str.upper()
+    salida = cau.map(CATEGORIA_CAUSA)
+    con_causa = (cau != "") & ~cau.isin(VACIOS)
+    resto = pd.Series(PENDIENTE, index=estado.index)
+    resto = resto.mask(con_causa, OTRO)
+    resto = resto.mask(est.str.contains("FALLID"), OTRO)
+    resto = resto.mask(est.str.contains("EXITO") & ~con_causa, EXITO)
+    resto = resto.mask(est.str.startswith("INVALID"), INVALIDO)
+    return salida.fillna(resto)
 
 
 def categoria(estado: Any, causa: Any) -> str:
@@ -122,27 +138,74 @@ def categoria(estado: Any, causa: Any) -> str:
 
 # ---------------------------------------------------------------- lectura de archivos
 TIPOS_CARGA = ("DEVOLUCIONES", "CORREOS", "LISTA_NEGRA")
-COLUMNAS_DOCUMENTO = ("DATO1", "DOCUMENTO", "NRO_DOCUMENTO", "NRO_DOC", "NUMDOC", "RUC_DNI", "DNI", "DOC")
+COLUMNAS_DOCUMENTO = ("DOCUMENTO", "NRO_DOCUMENTO", "NRO_DOC", "NUMDOC", "RUC_DNI", "DNI", "DOC")
+# Teleprom tiene dos formatos: el Detalles de un envío (Correo, Estado, Causa, Fecha/Hora) y la descarga histórica
+# (Id, Nombre_base, Fecha_Hora…, Mail_Remitente, Mail_Destino, Resultado, Detalle_Causa).
+COL_CORREO_DEV = ("CORREO", "MAIL_DESTINO", "EMAIL", "MAIL", "E-MAIL")
+COL_ESTADO_DEV = ("ESTADO", "RESULTADO")
+COL_CAUSA_DEV = ("CAUSA", "DETALLE_CAUSA")
+COL_FECHA_DEV = ("FECHA_HORA_RESULTADO", "FECHA_HORA", "FECHA", "FECHAHORA")
 
 
 def _norm_col(nombre: Any) -> str:
     return re.sub(r"[\s/]+", "_", _sin_tildes(str(nombre or "")).strip().upper())
 
 
+def _sin_datos(columna: Any) -> bool:
+    """Las columnas Dato1..Dato40 de Teleprom no se leen: cada envío las usa para otra cosa (Hardy, 14/12/2026)."""
+    return not re.match(r"^DATO_?\d+$", _norm_col(columna))
+
+
+def _leer_csv(contenido: bytes) -> pd.DataFrame:
+    cabecera = contenido[:4000].decode("utf-8-sig", errors="ignore").splitlines()[0] if contenido else ""
+    sep = max((";", ",", "\t", "|"), key=cabecera.count)
+    for cod in ("utf-8-sig", "latin-1"):
+        try:
+            return pd.read_csv(io.BytesIO(contenido), dtype=str, sep=sep, encoding=cod, usecols=_sin_datos,
+                               keep_default_na=True)
+        except UnicodeDecodeError:
+            continue
+    raise CorreosInvalido("No se pudo leer el CSV (codificación).")
+
+
 def leer_hojas(contenido: bytes, archivo: str) -> Dict[str, pd.DataFrame]:
+    """Hojas (o archivos) con sus columnas como texto, sin las columnas Dato.
+
+    .zip: la descarga histórica de Teleprom (EMAIL_Full.csv o sus partes EMAIL_0, EMAIL_1…). Si trae el _Full, se
+    usa solo ese (las partes son lo mismo partido); si no, todas las partes.
+    """
     nombre = archivo.lower()
+    if nombre.endswith(".zip"):
+        try:
+            z = zipfile.ZipFile(io.BytesIO(contenido))
+        except zipfile.BadZipFile:
+            raise CorreosInvalido("El .zip está dañado.")
+        internos = [n for n in z.namelist() if n.lower().endswith((".csv", ".xlsx")) and not n.endswith("/")]
+        completos = [n for n in internos if re.search(r"_full\.(csv|xlsx)$", n.lower())]
+        hojas: Dict[str, pd.DataFrame] = {}
+        for n in completos or internos:
+            for h, df in leer_hojas(z.read(n), n).items():
+                hojas[Path(n).name if h in ("csv", "xlsx") else f"{Path(n).name} · {h}"] = df
+        if not hojas:
+            raise CorreosInvalido("El .zip no trae archivos .csv ni .xlsx.")
+        return hojas
     if nombre.endswith(".csv"):
-        return {"csv": pd.read_csv(io.BytesIO(contenido), dtype=str, sep=None, engine="python", encoding="utf-8-sig")}
+        return {"csv": _leer_csv(contenido)}
     if not nombre.endswith((".xlsx", ".xlsm", ".xls")):
-        raise CorreosInvalido("Sube un archivo .xlsx o .csv.")
-    return pd.read_excel(io.BytesIO(contenido), sheet_name=None, dtype=str)
+        raise CorreosInvalido("Sube un archivo .xlsx, .csv o el .zip de Teleprom.")
+    return pd.read_excel(io.BytesIO(contenido), sheet_name=None, dtype=str, usecols=_sin_datos)
 
 
-def _columna(df: pd.DataFrame, candidatos: Sequence[str]) -> Optional[str]:
+def _columna(df: pd.DataFrame, candidatos: Sequence[str], prefijo: bool = False) -> Optional[str]:
+    """Primera columna que se llama como un candidato (o empieza así, con prefijo=True: FECHA_HORA(AMERICA_LIMA))."""
     reales = {_norm_col(c): c for c in df.columns}
     for c in candidatos:
         if c in reales:
             return reales[c]
+        if prefijo:
+            for n, real in reales.items():
+                if n.startswith(c + "("):
+                    return real
     return None
 
 
@@ -166,29 +229,38 @@ def preparar(tipo: str, hojas: Dict[str, pd.DataFrame], hoja: Optional[str] = No
         if hoja not in hojas:
             raise CorreosInvalido(f"El archivo no tiene la hoja {hoja}.")
         hojas = {hoja: hojas[hoja]}
-    usadas, ignoradas, filas, total = [], [], [], 0
+    usadas, ignoradas, filas, otras, total = [], [], [], [], 0
     for nombre, df in hojas.items():
         df = df.dropna(how="all")
         doc = _columna(df, COLUMNAS_DOCUMENTO)
         if tipo == "DEVOLUCIONES":
-            col_mail = _columna(df, ("CORREO", "EMAIL", "MAIL", "E-MAIL"))
-            col_estado = _columna(df, ("ESTADO",))
+            col_mail = _columna(df, COL_CORREO_DEV)
+            col_estado = _columna(df, COL_ESTADO_DEV)
             if not col_mail or not col_estado:
                 ignoradas.append(nombre)
                 continue
-            col_causa = _columna(df, ("CAUSA",))
-            col_fecha = _columna(df, ("FECHA_HORA", "FECHA", "FECHAHORA"))
-            for _, r in df.iterrows():
-                total += 1
-                e = email_norm(r[col_mail])
-                if not e:
-                    continue
-                causa = r[col_causa] if col_causa else None
-                causa = None if causa is None or str(causa).strip().upper() in VACIOS else str(causa).strip()
-                filas.append({"Email": e[:320], "Estado": str(r[col_estado] or "").strip()[:60] or None,
-                              "Causa": causa[:60] if causa else None, "Categoria": categoria(r[col_estado], causa),
-                              "FechaHora": _fecha(r[col_fecha]) if col_fecha else None,
-                              "Documento": (documento_texto(r[doc])[:30] or None) if doc else None})
+            total += len(df)
+            col_causa = _columna(df, COL_CAUSA_DEV)
+            col_fecha = _columna(df, COL_FECHA_DEV, prefijo=True)
+            col_rem = _columna(df, ("MAIL_REMITENTE", "REMITENTE"))
+            col_base = _columna(df, ("NOMBRE_BASE",))
+            col_id = _columna(df, ("ID",))
+            vacia = pd.Series(None, index=df.index, dtype=object)
+            email = df[col_mail].map(email_norm)
+            causa = df[col_causa].where(df[col_causa].notna(), None) if col_causa else vacia
+            causa = causa.map(lambda c: None if c is None or str(c).strip().upper() in VACIOS else str(c).strip()[:60])
+            fecha = (pd.to_datetime(df[col_fecha], dayfirst=True, errors="coerce").dt.floor("s")
+                     if col_fecha else pd.Series(pd.NaT, index=df.index))
+            parte = pd.DataFrame({
+                "Email": email.str[:320], "Estado": df[col_estado].fillna("").astype(str).str.strip().str[:60],
+                "Causa": causa, "Categoria": categorias(df[col_estado], causa),
+                "FechaHora": fecha.astype(object).where(fecha.notna(), None),
+                "Documento": df[doc].map(documento_texto).str[:30] if doc else vacia,
+                "Remitente": df[col_rem].map(email_norm).str[:320] if col_rem else vacia,
+                "Base": df[col_base].fillna("").astype(str).str.strip().str[:120] if col_base else vacia,
+                "IdTeleprom": pd.to_numeric(df[col_id], errors="coerce") if col_id else vacia,
+            })
+            filas.append(parte[parte.Email != ""])
         else:
             mails = columnas_email(df)
             if tipo == "CORREOS" and (not doc or not mails):
@@ -206,21 +278,27 @@ def preparar(tipo: str, hojas: Dict[str, pd.DataFrame], hoja: Optional[str] = No
                         continue
                     if tipo == "LISTA_NEGRA" and not d and not e:
                         continue
-                    filas.append({"Documento": d[:30] or None, "Clave": clave(d)[:30] if d else None,
+                    otras.append({"Documento": d[:30] or None, "Clave": clave(d)[:30] if d else None,
                                   "Email": e[:320] or None})
         usadas.append(nombre)
     if not usadas:
         faltan = ("Correo y Estado" if tipo == "DEVOLUCIONES" else
                   "un documento y una columna de correo" if tipo == "CORREOS" else "documento o correo")
         raise CorreosInvalido(f"Ninguna hoja tiene las columnas necesarias ({faltan}).")
-    df = pd.DataFrame(filas)
+    df = pd.concat(filas, ignore_index=True) if tipo == "DEVOLUCIONES" else pd.DataFrame(otras)
     if not df.empty:
-        df = df.drop_duplicates()
+        df = df.drop_duplicates(subset=["IdTeleprom", "Email", "Estado", "Causa", "FechaHora", "Remitente", "Base"]
+                                if tipo == "DEVOLUCIONES" else None).reset_index(drop=True)
     resumen = {"hojas_usadas": usadas, "hojas_ignoradas": ignoradas, "filas_archivo": total, "filas": int(len(df))}
     if tipo == "DEVOLUCIONES" and not df.empty:
         resumen["por_categoria"] = {k: int(v) for k, v in df.groupby("Categoria").Email.nunique().items()}
         resumen["por_causa"] = {str(k): int(v) for k, v in df.fillna({"Causa": "(sin causa)"}).groupby("Causa").Email.nunique().items()}
         resumen["correos"] = int(df.Email.nunique())
+        if df.Remitente.notna().any():
+            resumen["por_remitente"] = {str(k): int(v) for k, v in df.Remitente.value_counts().items()}
+        fechas = df.FechaHora.dropna()
+        if len(fechas):
+            resumen["desde"], resumen["hasta"] = str(min(fechas))[:10], str(max(fechas))[:10]
     elif not df.empty:
         resumen["documentos"] = int(df.Clave.dropna().nunique())
         resumen["correos"] = int(df.Email.dropna().nunique())
@@ -233,20 +311,82 @@ def listar_entidades(conn) -> List[Dict[str, Any]]:
     return segmentos_service.listar_entidades(conn)
 
 
-def guardar(conn, tipo: str, id_entidad: int, archivo: str, contenido: bytes, usuario: str,
+def remitentes(conn) -> Dict[str, int]:
+    """Buzón de salida → banco (correo.Remitente)."""
+    return {str(e).strip().lower(): int(i) for e, i in conn.execute(text(
+        "SELECT Email, IdEntidad FROM correo.Remitente WHERE Activo = 1")).fetchall()}
+
+
+def entidades_por_remitente(filas: pd.DataFrame, mapa: Dict[str, int], id_entidad: Optional[int]) -> Tuple[pd.Series, List[str]]:
+    """Banco de cada devolución: el de su remitente; sin remitente conocido, el banco elegido en la carga.
+    Devuelve también los remitentes que no están registrados."""
+    rem = filas.Remitente if "Remitente" in filas else pd.Series(None, index=filas.index, dtype=object)
+    entidad = rem.map(lambda r: mapa.get(str(r).strip().lower()) if r else None)
+    desconocidos = sorted({str(r) for r, e in zip(rem, entidad) if r and not pd.isna(r) and pd.isna(e)})
+    if id_entidad is not None:
+        entidad = entidad.where(entidad.notna(), id_entidad)
+    return entidad, desconocidos
+
+
+LOTE_INSERT = 20000
+
+
+def _insertar_devoluciones(conn, id_carga: int, filas: pd.DataFrame) -> int:
+    """Inserta por una temporal y salta las filas cuyo Id de Teleprom ya está en otra carga vigente
+    (las descargas históricas se traslapan). Devuelve las filas nuevas."""
+    conn.execute(text("""
+        CREATE TABLE #dev (IdTeleprom BIGINT NULL, Email NVARCHAR(320) NOT NULL, Estado NVARCHAR(60) NULL,
+            Causa NVARCHAR(60) NULL, Categoria VARCHAR(12) NOT NULL, FechaHora DATETIME2(0) NULL, Documento VARCHAR(30) NULL,
+            Remitente NVARCHAR(320) NULL, Base NVARCHAR(120) NULL, IdEntidad INT NULL)"""))
+    cols = ["IdTeleprom", "Email", "Estado", "Causa", "Categoria", "FechaHora", "Documento", "Remitente", "Base", "IdEntidad"]
+    sql = ("INSERT INTO #dev (" + ", ".join(cols) + ") VALUES (" + ", ".join(f":{c}" for c in cols) + ")")
+    for i in range(0, len(filas), LOTE_INSERT):   # por lotes: el histórico trae cerca de un millón de filas
+        datos = filas.iloc[i:i + LOTE_INSERT].reindex(columns=cols).astype(object)
+        datos = datos.where(pd.notna(datos), None)
+        for c in ("IdTeleprom", "IdEntidad"):
+            datos[c] = datos[c].map(lambda x: int(x) if x is not None else None)
+        datos["FechaHora"] = datos.FechaHora.map(lambda x: x.to_pydatetime() if hasattr(x, "to_pydatetime") else x)
+        conn.execute(text(sql), datos.to_dict("records"))
+    nuevas = conn.execute(text("""
+        INSERT INTO correo.Devolucion (IdCarga, IdTeleprom, Email, Estado, Causa, Categoria, FechaHora, Documento,
+                                       Remitente, Base, IdEntidad)
+        SELECT :c, t.IdTeleprom, t.Email, t.Estado, t.Causa, t.Categoria, t.FechaHora, t.Documento, t.Remitente, t.Base,
+               t.IdEntidad
+        FROM #dev AS t
+        WHERE t.IdTeleprom IS NULL
+           OR NOT EXISTS (SELECT 1 FROM correo.Devolucion AS d
+                          INNER JOIN correo.Carga AS k ON k.IdCarga = d.IdCarga AND k.Estado = 'VIGENTE'
+                          WHERE d.IdTeleprom = t.IdTeleprom)"""), {"c": id_carga}).rowcount
+    conn.execute(text("DROP TABLE #dev"))
+    return int(nuevas or 0)
+
+
+def guardar(conn, tipo: str, id_entidad: Optional[int], archivo: str, contenido: bytes, usuario: str,
             hoja: Optional[str] = None, fuente: Optional[str] = None) -> Dict[str, Any]:
-    """Guarda la carga dentro de la transacción de conn (engine.begin())."""
+    """Guarda la carga dentro de la transacción de conn (engine.begin()).
+    id_entidad None: solo para resultados de Teleprom con remitente (el banco sale del buzón de salida)."""
     p = preparar(tipo, leer_hojas(contenido, archivo), hoja)
     if p["filas"].empty:
         raise CorreosInvalido("El archivo no trae filas para guardar.")
-    if not conn.execute(text("SELECT 1 FROM ControlCobranza.bl.Entidad WHERE IdEntidad = :e"), {"e": int(id_entidad)}).first():
+    if id_entidad is not None and not conn.execute(
+            text("SELECT 1 FROM ControlCobranza.bl.Entidad WHERE IdEntidad = :e"), {"e": int(id_entidad)}).first():
+        raise CorreosInvalido("Elige el banco del archivo.")
+    filas = p["filas"]
+    desconocidos: List[str] = []
+    if tipo == "DEVOLUCIONES":
+        entidad, desconocidos = entidades_por_remitente(filas, remitentes(conn), id_entidad)
+        if entidad.isna().any():
+            raise CorreosInvalido("Hay filas sin banco: elige el banco del archivo"
+                                  + (f" o registra estos remitentes: {', '.join(desconocidos)}." if desconocidos else "."))
+        filas = filas.assign(IdEntidad=entidad)
+    elif id_entidad is None:
         raise CorreosInvalido("Elige el banco del archivo.")
     huella = hashlib.sha256(contenido).hexdigest()
     hojas_txt = ", ".join(p["resumen"]["hojas_usadas"])[:400]
     repetida = conn.execute(text("""
-        SELECT TOP 1 IdCarga, FechaCarga FROM correo.Carga
-        WHERE HashArchivo = :h AND Tipo = :t AND IdEntidad = :e AND ISNULL(Hojas, '') = :hj AND Estado = 'VIGENTE'"""),
-        {"h": huella, "t": tipo, "e": int(id_entidad), "hj": hojas_txt}).first()
+        SELECT TOP 1 IdCarga FROM correo.Carga
+        WHERE HashArchivo = :h AND Tipo = :t AND ISNULL(IdEntidad, 0) = :e AND ISNULL(Hojas, '') = :hj AND Estado = 'VIGENTE'"""),
+        {"h": huella, "t": tipo, "e": int(id_entidad or 0), "hj": hojas_txt}).first()
     if repetida:
         raise CorreosInvalido(f"Ese archivo ya está cargado (carga {repetida[0]}). Anúlala si quieres volver a subirlo.")
     if tipo == "CORREOS" and not (fuente or "").strip():
@@ -254,27 +394,27 @@ def guardar(conn, tipo: str, id_entidad: int, archivo: str, contenido: bytes, us
     id_carga = int(conn.execute(text("""
         INSERT INTO correo.Carga (Tipo, IdEntidad, Fuente, Archivo, Hojas, HashArchivo, Filas, FilasGuardadas, Usuario)
         OUTPUT INSERTED.IdCarga
-        VALUES (:t, :e, :f, :a, :hj, :h, :fa, :fg, :u)"""),
-        {"t": tipo, "e": int(id_entidad), "f": (fuente or "").strip().upper()[:60] or None, "a": archivo[:260],
-         "hj": hojas_txt, "h": huella, "fa": p["resumen"]["filas_archivo"], "fg": int(len(p["filas"])),
-         "u": str(usuario)[:20]}).scalar())
-    filas = [dict(f, IdCarga=id_carga) for f in p["filas"].where(pd.notna(p["filas"]), None).to_dict("records")]
+        VALUES (:t, :e, :f, :a, :hj, :h, :fa, 0, :u)"""),
+        {"t": tipo, "e": int(id_entidad) if id_entidad is not None else None,
+         "f": (fuente or "").strip().upper()[:60] or None, "a": archivo[:260], "hj": hojas_txt, "h": huella,
+         "fa": p["resumen"]["filas_archivo"], "u": str(usuario)[:20]}).scalar())
     if tipo == "DEVOLUCIONES":
-        sql = """INSERT INTO correo.Devolucion (IdCarga, Email, Estado, Causa, Categoria, FechaHora, Documento)
-                 VALUES (:IdCarga, :Email, :Estado, :Causa, :Categoria, :FechaHora, :Documento)"""
-    elif tipo == "CORREOS":
-        sql = """INSERT INTO correo.CorreoArchivo (IdCarga, Documento, Clave, Email)
-                 VALUES (:IdCarga, :Documento, :Clave, :Email)"""
+        guardadas = _insertar_devoluciones(conn, id_carga, filas)
     else:
-        sql = """INSERT INTO correo.ListaNegra (IdCarga, Documento, Clave, Email)
-                 VALUES (:IdCarga, :Documento, :Clave, :Email)"""
-    conn.execute(text(sql), filas)
-    return dict(p["resumen"], id_carga=id_carga)
+        registros = [dict(f, IdCarga=id_carga) for f in filas.where(pd.notna(filas), None).to_dict("records")]
+        tabla = "correo.CorreoArchivo" if tipo == "CORREOS" else "correo.ListaNegra"
+        conn.execute(text(f"INSERT INTO {tabla} (IdCarga, Documento, Clave, Email) "
+                          "VALUES (:IdCarga, :Documento, :Clave, :Email)"), registros)
+        guardadas = len(registros)
+    conn.execute(text("UPDATE correo.Carga SET FilasGuardadas = :g WHERE IdCarga = :c"), {"g": guardadas, "c": id_carga})
+    return dict(p["resumen"], id_carga=id_carga, filas_guardadas=guardadas,
+                filas_ya_cargadas=int(len(filas)) - guardadas if tipo == "DEVOLUCIONES" else 0,
+                remitentes_sin_banco=desconocidos)
 
 
 def listar_cargas(conn, limite: int = 100) -> List[Dict[str, Any]]:
     filas = conn.execute(text("""
-        SELECT TOP (:n) k.IdCarga, k.Tipo, k.IdEntidad, e.Codigo AS Entidad, k.Fuente, k.Archivo, k.Hojas,
+        SELECT TOP (:n) k.IdCarga, k.Tipo, k.IdEntidad, ISNULL(e.Codigo, 'SEGÚN REMITENTE') AS Entidad, k.Fuente, k.Archivo, k.Hojas,
                k.Filas, k.FilasGuardadas, k.Usuario, k.FechaCarga, k.Estado
         FROM correo.Carga AS k
         LEFT JOIN ControlCobranza.bl.Entidad AS e ON e.IdEntidad = k.IdEntidad
@@ -565,7 +705,8 @@ def leer_supresion(conn, id_entidad: int, quitar_temporales: bool) -> Dict[str, 
         SELECT d.Email, ISNULL(d.Causa, d.Categoria) AS Motivo
         FROM correo.Devolucion AS d INNER JOIN correo.Carga AS k ON k.IdCarga = d.IdCarga AND k.Estado = 'VIGENTE'
         WHERE d.Categoria IN ({lista})
-           OR (d.Categoria IN ('DESUSCRITO', 'SPAM') AND k.IdEntidad = :e)"""), {"e": int(id_entidad)}).fetchall()
+           OR (d.Categoria IN ('DESUSCRITO', 'SPAM') AND ISNULL(d.IdEntidad, k.IdEntidad) = :e)"""),
+        {"e": int(id_entidad)}).fetchall()
     motivos: Dict[str, set] = {}
     for email, motivo in filas:
         motivos.setdefault(str(email), set()).add(str(motivo))

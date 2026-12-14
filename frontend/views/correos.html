@@ -72,7 +72,7 @@
                 <span class="co-num" aria-hidden="true">2</span>
                 <div>
                     <h2 id="tCargar">Cargar archivos</h2>
-                    <p>Resultados de Teleprom (Detalles, Fallido, Inválido), correos que manda el banco o Search, y lista negra. Cada archivo es de un banco.</p>
+                    <p>Resultados de Teleprom (Detalles de un envío, hojas Fallido e Inválido, o la descarga histórica .zip), correos que manda el banco o Search, y lista negra. De Teleprom solo se leen correo, resultado, causa, fecha y remitente: las columnas Dato no.</p>
                 </div>
             </div>
             <div class="co-fila">
@@ -87,7 +87,7 @@
             </div>
             <div class="co-fila" style="margin-top:10px">
                 <label class="co-campo" id="campoFuente" hidden>Fuente <input id="txtFuente" type="text" placeholder="ARCHIVO BANCO, SEARCH…" maxlength="60"></label>
-                <label class="co-campo">Archivo <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
+                <label class="co-campo">Archivo <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv,.zip"></label>
                 <label class="co-campo" id="campoHoja" hidden>Hoja <select id="selHoja"></select></label>
             </div>
             <div class="co-acciones">
@@ -118,6 +118,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=fe06895dc4"></script>
+<script src="../js/correos.js?v=1eb9bf27b6"></script>
 </body>
 </html>

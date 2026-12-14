@@ -11,7 +11,7 @@ const CATEGORIA_TEXTO = {
     PERMANENTE: "Rebote o rechazo", INVALIDO: "Inválido", DESUSCRITO: "Desuscrito (solo este banco)",
     SPAM: "Spam (solo este banco)", OTRO: "Otro fallido"
 };
-const coEstado = { token: null, nombre: null };
+const coEstado = { token: null, nombre: null, entidades: [] };
 
 function coMensaje(texto, error = false) {
     const caja = co("mensaje");
@@ -144,7 +144,11 @@ function coMostrarPrevia(p) {
         ["Correos distintos", coNum(p.correos)]
     ];
     if (p.documentos !== undefined) filas.push(["Documentos distintos", coNum(p.documentos)]);
+    if (p.desde) filas.push(["Envíos", `del ${p.desde} al ${p.hasta}`]);
     for (const [cat, n] of Object.entries(p.por_categoria || {})) filas.push([CATEGORIA_TEXTO[cat] || cat, coNum(n)]);
+    for (const r of p.remitentes || []) {
+        filas.push([`Buzón ${r.remitente}`, `${coNum(r.filas)} filas · ${r.banco || "SIN BANCO: se usa el banco elegido"}`]);
+    }
     co("previa").innerHTML = filas.map(([k, v]) => `<li><span>${coEsc(k)}</span><b>${coEsc(v)}</b></li>`).join("");
     co("previa").hidden = false;
     const hojas = p.hojas || [];
@@ -176,13 +180,14 @@ async function coRevisar() {
 async function coGuardar() {
     const boton = co("btnGuardar");
     coOcupado(boton, true);
-    coEstadoLocal("estadoCarga", "Guardando…", "proceso");
+    coEstadoLocal("estadoCarga", "Guardando… (la descarga histórica puede tardar unos minutos)", "proceso");
     try {
         const datos = coFormulario(true);
         datos.append("id_entidad", co("selEntidad").value);
         if (co("selTipo").value === "CORREOS") datos.append("fuente", co("txtFuente").value);
         const r = await coPedir(`${CORREOS_API}/cargas`, { method: "POST", body: datos });
-        coEstadoLocal("estadoCarga", `Guardada la carga ${r.id_carga}: ${coNum(r.filas)} filas.`, "ok");
+        const repetidas = r.filas_ya_cargadas ? ` (${coNum(r.filas_ya_cargadas)} ya estaban cargadas)` : "";
+        coEstadoLocal("estadoCarga", `Guardada la carga ${r.id_carga}: ${coNum(r.filas_guardadas)} filas nuevas${repetidas}.`, "ok");
         coMensaje(`Carga ${r.id_carga} guardada.`);
         co("archivo").value = "";
         co("previa").hidden = true;
@@ -228,12 +233,21 @@ async function coCargarInicio() {
     const cartera = co("selCartera").value;
     co("selCartera").innerHTML = datos.carteras.map(c =>
         `<option value="${Number(c.IdCartera)}"${String(c.IdCartera) === cartera ? " selected" : ""}>${Number(c.IdCartera)} · ${coEsc(c.Nombre)}</option>`).join("");
-    const entidad = co("selEntidad").value;
-    co("selEntidad").innerHTML = datos.entidades.map(e => {
-        const carteras = (e.carteras_detalle || []).map(c => c.id).join(", ");
-        return `<option value="${Number(e.id)}"${String(e.id) === entidad ? " selected" : ""}>${coEsc(e.codigo)}${carteras ? ` (${coEsc(carteras)})` : ""}</option>`;
-    }).join("");
+    coEstado.entidades = datos.entidades || [];
+    coPintarEntidades();
     coPintarCargas(datos.cargas || []);
+}
+
+// En resultados de Teleprom se puede elegir «según el remitente»: la descarga histórica trae varios bancos y cada
+// fila dice su buzón de salida (correo.Remitente lo asocia al banco).
+function coPintarEntidades() {
+    const actual = co("selEntidad").value;
+    const remitente = co("selTipo").value === "DEVOLUCIONES"
+        ? `<option value=""${actual === "" ? " selected" : ""}>Según el remitente (descarga histórica)</option>` : "";
+    co("selEntidad").innerHTML = remitente + coEstado.entidades.map(e => {
+        const carteras = (e.carteras_detalle || []).map(c => c.id).join(", ");
+        return `<option value="${Number(e.id)}"${String(e.id) === actual ? " selected" : ""}>${coEsc(e.codigo)}${carteras ? ` (${coEsc(carteras)})` : ""}</option>`;
+    }).join("");
 }
 
 function coIniciar() {
@@ -243,6 +257,7 @@ function coIniciar() {
     co("btnGuardar").addEventListener("click", coGuardar);
     co("selTipo").addEventListener("change", () => {
         co("campoFuente").hidden = co("selTipo").value !== "CORREOS";
+        coPintarEntidades();
         co("btnGuardar").disabled = true;
         co("previa").hidden = true;
     });

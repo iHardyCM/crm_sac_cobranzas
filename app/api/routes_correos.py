@@ -25,8 +25,8 @@ from app.services import correos_service as correos
 router = APIRouter()
 logger = logging.getLogger(__name__)
 Usuario = Depends(requiere_clave_definitiva)
-MAX_BYTES = 40 * 1024 * 1024
-EXTENSIONES = (".xlsx", ".xlsm", ".xls", ".csv")
+MAX_BYTES = 200 * 1024 * 1024   # la descarga histórica de Teleprom (.zip) pesa unos 80 MB por mes
+EXTENSIONES = (".xlsx", ".xlsm", ".xls", ".csv", ".zip")
 CARPETA = Path(tempfile.gettempdir()) / "crm_correos"
 VIGENCIA_SEGUNDOS = 2 * 3600
 MENSAJE_ERROR = "No se pudo completar la operación de correos. Intenta nuevamente."
@@ -45,12 +45,12 @@ def _error(contexto: str, usuario: Dict) -> HTTPException:
 async def _leer(archivo: UploadFile) -> tuple:
     nombre = Path(archivo.filename or "").name
     if not nombre.lower().endswith(EXTENSIONES):
-        raise HTTPException(status_code=400, detail="Sube un archivo .xlsx o .csv.")
+        raise HTTPException(status_code=400, detail="Sube un archivo .xlsx, .csv o el .zip de Teleprom.")
     contenido = await archivo.read()
     if not contenido:
         raise HTTPException(status_code=400, detail="El archivo está vacío.")
     if len(contenido) > MAX_BYTES:
-        raise HTTPException(status_code=400, detail="El archivo pasa de 40 MB.")
+        raise HTTPException(status_code=400, detail="El archivo pasa de 200 MB.")
     return nombre, contenido
 
 
@@ -85,7 +85,15 @@ async def previa_carga(archivo: UploadFile = File(...), tipo: str = Form(...), h
     def tarea():
         hojas = correos.leer_hojas(contenido, nombre)
         p = correos.preparar(tipo.strip().upper(), hojas, hoja or None)
-        return dict(p["resumen"], hojas=list(hojas.keys()))
+        salida = dict(p["resumen"], hojas=list(hojas.keys()))
+        if salida.get("por_remitente"):
+            # Banco de cada buzón de salida (correo.Remitente): desuscrito y spam valen solo para ese banco
+            with engine_siscob.connect() as conn:
+                mapa = correos.remitentes(conn)
+                codigos = {int(e["id"]): e["codigo"] for e in correos.listar_entidades(conn)}
+            salida["remitentes"] = [{"remitente": r, "filas": n, "banco": codigos.get(mapa.get(r))}
+                                    for r, n in salida.pop("por_remitente").items()]
+        return salida
     try:
         return await run_in_threadpool(tarea)
     except correos.CorreosInvalido as exc:
@@ -95,14 +103,15 @@ async def previa_carga(archivo: UploadFile = File(...), tipo: str = Form(...), h
 
 
 @router.post("/cargas")
-async def guardar_carga(archivo: UploadFile = File(...), tipo: str = Form(...), id_entidad: int = Form(...),
+async def guardar_carga(archivo: UploadFile = File(...), tipo: str = Form(...), id_entidad: Optional[str] = Form(None),
                         hoja: Optional[str] = Form(None), fuente: Optional[str] = Form(None), usuario: Dict = Usuario):
     _exigir_perfil(usuario)
     nombre, contenido = await _leer(archivo)
+    entidad = int(id_entidad) if (id_entidad or "").strip().isdigit() else None
 
     def tarea():
         with engine_siscob.begin() as conn:
-            return correos.guardar(conn, tipo.strip().upper(), id_entidad, nombre, contenido, usuario["dni"],
+            return correos.guardar(conn, tipo.strip().upper(), entidad, nombre, contenido, usuario["dni"],
                                    hoja or None, fuente)
     try:
         return await run_in_threadpool(tarea)
