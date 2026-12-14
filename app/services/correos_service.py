@@ -379,8 +379,8 @@ def guardar(conn, tipo: str, id_entidad: Optional[int], archivo: str, contenido:
             raise CorreosInvalido("Hay filas sin banco: elige el banco del archivo"
                                   + (f" o registra estos remitentes: {', '.join(desconocidos)}." if desconocidos else "."))
         filas = filas.assign(IdEntidad=entidad)
-    elif id_entidad is None:
-        raise CorreosInvalido("Elige el banco del archivo.")
+    elif id_entidad is None and tipo == "LISTA_NEGRA":
+        raise CorreosInvalido("Elige el banco de la lista negra.")
     huella = hashlib.sha256(contenido).hexdigest()
     hojas_txt = ", ".join(p["resumen"]["hojas_usadas"])[:400]
     repetida = conn.execute(text("""
@@ -412,9 +412,43 @@ def guardar(conn, tipo: str, id_entidad: Optional[int], archivo: str, contenido:
                 remitentes_sin_banco=desconocidos)
 
 
+def guardar_correos(conn, filas: pd.DataFrame, fuente: str, archivo: str, usuario: str,
+                    id_entidad: Optional[int] = None) -> int:
+    """Correos que llegan de otra pantalla (la carga de Search). filas: [Documento, Email].
+    id_entidad None = para todos los bancos (el correo es de la persona, no del banco). Una lista idéntica a otra
+    carga vigente de la misma fuente no se vuelve a guardar. Devuelve los correos guardados."""
+    if filas is None or filas.empty:
+        return 0
+    df = pd.DataFrame({"Documento": filas["Documento"].map(documento_texto),
+                       "Email": filas["Email"].map(email_norm)})
+    df = df[(df.Documento != "") & df.Email.str.contains("@", regex=False)].drop_duplicates()
+    if df.empty:
+        return 0
+    df["Clave"] = df.Documento.map(clave_documento)
+    huella = hashlib.sha256("\n".join(sorted(df.Clave + "|" + df.Email)).encode("utf-8")).hexdigest()
+    fuente = (fuente or "ARCHIVO").strip().upper()[:60]
+    if conn.execute(text("""
+            SELECT TOP 1 1 FROM correo.Carga
+            WHERE Tipo = 'CORREOS' AND HashArchivo = :h AND ISNULL(Fuente, '') = :f AND Estado = 'VIGENTE'"""),
+            {"h": huella, "f": fuente}).first():
+        return 0
+    id_carga = int(conn.execute(text("""
+        INSERT INTO correo.Carga (Tipo, IdEntidad, Fuente, Archivo, Hojas, HashArchivo, Filas, FilasGuardadas, Usuario)
+        OUTPUT INSERTED.IdCarga
+        VALUES ('CORREOS', :e, :f, :a, 'CORREOS', :h, :n, :n, :u)"""),
+        {"e": id_entidad, "f": fuente, "a": (archivo or fuente)[:260], "h": huella, "n": int(len(df)),
+         "u": str(usuario)[:20]}).scalar())
+    conn.execute(text("INSERT INTO correo.CorreoArchivo (IdCarga, Documento, Clave, Email) "
+                      "VALUES (:IdCarga, :Documento, :Clave, :Email)"),
+                 [dict(r, IdCarga=id_carga, Documento=r["Documento"][:30], Clave=r["Clave"][:30], Email=r["Email"][:320])
+                  for r in df.to_dict("records")])
+    return int(len(df))
+
+
 def listar_cargas(conn, limite: int = 100) -> List[Dict[str, Any]]:
     filas = conn.execute(text("""
-        SELECT TOP (:n) k.IdCarga, k.Tipo, k.IdEntidad, ISNULL(e.Codigo, 'SEGÚN REMITENTE') AS Entidad, k.Fuente, k.Archivo, k.Hojas,
+        SELECT TOP (:n) k.IdCarga, k.Tipo, k.IdEntidad,
+               ISNULL(e.Codigo, CASE WHEN k.Tipo = 'CORREOS' THEN 'TODOS' ELSE 'SEGÚN REMITENTE' END) AS Entidad, k.Fuente, k.Archivo, k.Hojas,
                k.Filas, k.FilasGuardadas, k.Usuario, k.FechaCarga, k.Estado
         FROM correo.Carga AS k
         LEFT JOIN ControlCobranza.bl.Entidad AS e ON e.IdEntidad = k.IdEntidad
@@ -551,12 +585,22 @@ class Opciones:
 
 
 # ---------------------------------------------------------------- armado (sin base de datos)
+def sugerencia(email: str) -> str:
+    """Corrección propuesta para un dominio mal escrito (gmial.com → gmail.com); vacío si no hay."""
+    if "@" not in email:
+        return ""
+    usuario, dominio = email.rsplit("@", 1)
+    return f"{usuario}@{DOMINIOS_MAL_ESCRITOS[dominio]}" if dominio in DOMINIOS_MAL_ESCRITOS else ""
+
+
 def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.DataFrame,
           supresion: Dict[str, str], lista_negra: Tuple[set, set], opciones: Opciones,
-          revisar_moneda: bool = False) -> Dict[str, Any]:
+          revisar_moneda: bool = False, correcciones: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """cuentas: COLUMNAS_CUENTA. estado: {clave: {CONDICION, ESTADO_PDP, ESTADO_SEGUIMIENTO}}.
     correos: [CLAVE, EMAIL, FUENTE] (otras fuentes; los de la asignación salen de cuentas.EMAILS).
-    supresion: {email: motivo}. lista_negra: (claves, emails) de la entidad."""
+    supresion: {email: motivo}. lista_negra: (claves, emails) que aplican a la cartera.
+    correcciones: {correo original: corregido}; el corregido reemplaza al original antes de revisar devoluciones."""
+    correcciones = correcciones or {}
     cuentas = cuentas.copy()
     cuentas["VALIDA"] = cuentas.EXCLUIDA.isna()
     validas = cuentas[cuentas.VALIDA]
@@ -585,7 +629,15 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     cand = pd.concat([asig, correos[["CLAVE", "EMAIL", "FUENTE"]]], ignore_index=True)
     cand["EMAIL"] = cand.EMAIL.map(email_norm)
     cand = cand[cand.EMAIL != ""]
-    cand = cand.groupby(["CLAVE", "EMAIL"]).FUENTE.agg(lambda s: " + ".join(sorted(set(s)))).reset_index()
+    # Correos de clientes de otras carteras (Search y las bases generales traen a todos): no son de esta base,
+    # no se cuentan como quitados (Hardy, 14/12/2026: 40 mil «no está en la asignación» en la 112).
+    otras_carteras = int(cand[~cand.CLAVE.isin(todos)].drop_duplicates(["CLAVE", "EMAIL"]).shape[0])
+    cand = cand[cand.CLAVE.isin(todos)]
+    cand["ORIGINAL"] = cand.EMAIL
+    cand["EMAIL"] = cand.EMAIL.map(lambda e: correcciones.get(e, e))
+    cand = cand.groupby(["CLAVE", "EMAIL"]).agg(
+        FUENTE=("FUENTE", lambda s: " + ".join(sorted(set(s)))),
+        CORREGIDO_DE=("ORIGINAL", lambda s: ", ".join(sorted({x for x in s if x in correcciones})))).reset_index()
 
     cli_idx = cli.set_index("CLAVE")
     claves_ln, emails_ln = lista_negra
@@ -595,9 +647,7 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     for r in cand.itertuples(index=False):
         k, e = r.CLAVE, r.EMAIL
         motivo = None
-        if k not in todos:
-            motivo = "NO ESTÁ EN LA ASIGNACIÓN"
-        elif k in solo_excluidas:
+        if k in solo_excluidas:
             motivo = "TIPO DE CARTERA: " + info_todos.loc[k, "EXCLUIDAS"]
         else:
             c = cli_idx.loc[k]
@@ -614,12 +664,11 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
             elif k in moneda_dudosa:
                 motivo = "REVISAR MONEDA: capital mayor que deuda total"
         if motivo:
-            doc = info_todos.loc[k, "DOCUMENTO"] if k in todos else k
-            nom = info_todos.loc[k, "NOMBRE"] if k in todos else None
-            quitados.append({"DOCUMENTO": doc, "EMAIL": e, "NOMBRE": nom, "FUENTE": r.FUENTE, "MOTIVO": motivo})
+            quitados.append({"DOCUMENTO": info_todos.loc[k, "DOCUMENTO"], "EMAIL": e, "NOMBRE": info_todos.loc[k, "NOMBRE"],
+                             "FUENTE": r.FUENTE, "MOTIVO": motivo})
         else:
-            ok.append({"CLAVE": k, "EMAIL": e, "FUENTE": r.FUENTE})
-    ok = pd.DataFrame(ok, columns=["CLAVE", "EMAIL", "FUENTE"]).merge(cli, on="CLAVE", how="left")
+            ok.append({"CLAVE": k, "EMAIL": e, "FUENTE": r.FUENTE, "CORREGIDO_DE": r.CORREGIDO_DE or None})
+    ok = pd.DataFrame(ok, columns=["CLAVE", "EMAIL", "FUENTE", "CORREGIDO_DE"]).merge(cli, on="CLAVE", how="left")
     ok = ok.sort_values(["DOCUMENTO", "EMAIL"]).reset_index(drop=True)
     quitados = pd.DataFrame(quitados, columns=["DOCUMENTO", "EMAIL", "NOMBRE", "FUENTE", "MOTIVO"])
 
@@ -641,10 +690,16 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     operaciones = validas[validas.CLAVE.isin(set(ok.CLAVE))].merge(ok[["CLAVE", "EMAIL", "FUENTE"]], on="CLAVE")
     operaciones = operaciones.sort_values(["DOCUMENTO", "EMAIL", "CAPITAL"], ascending=[True, True, False])
     clientes_fin = ok.drop_duplicates("CLAVE")
+    # Inválidos de esta base para corregir en pantalla: devueltos como inválidos, con sintaxis mala o con un dominio
+    # mal escrito conocido. Se excluyen los de clientes que salen por otra regla (condición, tipo de cartera…).
+    malos = quitados[quitados.MOTIVO.str.contains("INVALIDO|SINTAXIS", regex=True)
+                     | quitados.EMAIL.map(lambda e: bool(sugerencia(e)))].copy()
+    malos["SUGERENCIA"] = malos.EMAIL.map(sugerencia)
+    invalidos = malos.drop_duplicates("EMAIL")[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"]]
     resumen = {
         "cuentas": int(len(cuentas)), "clientes": int(len(todos)),
         "cuentas_excluidas_tipo": int((~cuentas.VALIDA).sum()), "clientes_solo_excluidas": len(solo_excluidas),
-        "clientes_con_correo": int(cand[cand.CLAVE.isin(todos)].CLAVE.nunique()),
+        "clientes_con_correo": int(cand.CLAVE.nunique()),
         "correos_candidatos": int(len(cand)), "correos_quitados": int(len(quitados)),
         "correos_base": int(len(ok)), "clientes_base": int(len(clientes_fin)),
         "filas_por_operacion": int(len(operaciones)),
@@ -656,11 +711,13 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
         "quitados_por_motivo": {str(k): int(v) for k, v in quitados.MOTIVO.str.replace(
             r"^(DEVOLUCIÓN|TIPO DE CARTERA): .*$", r"\1", regex=True).value_counts().items()},
         "revisar": int(len(revisar)), "sospechosos": int(len(sospechosos)),
+        "correos_otras_carteras": otras_carteras, "corregidos": int(ok.CORREGIDO_DE.notna().sum()),
+        "invalidos": int(len(invalidos)),
     }
     moneda = cuentas[cuentas.CLAVE.isin(moneda_dudosa)] if moneda_dudosa else cuentas.iloc[0:0]
     condiciones = cli.fillna({"CONDICION": "(sin dato en el score)", "ESTADO_PDP": "(sin dato)"}).groupby(
         ["CONDICION", "ESTADO_PDP"]).size().reset_index(name="CLIENTES")
-    return {"base": ok, "operaciones": operaciones, "quitados": quitados, "revisar": revisar,
+    return {"base": ok, "operaciones": operaciones, "quitados": quitados, "revisar": revisar, "invalidos": invalidos,
             "sospechosos": sospechosos, "moneda": moneda, "condiciones": condiciones, "resumen": resumen,
             "con_capital": validas[(validas.IMPORTE_FUENTE == "CAPITAL") & validas.CLAVE.isin(set(ok.CLAVE))]}
 
@@ -713,12 +770,34 @@ def leer_supresion(conn, id_entidad: int, quitar_temporales: bool) -> Dict[str, 
     return {e: ", ".join(sorted(m)) for e, m in motivos.items()}
 
 
-def leer_lista_negra(conn, id_entidad: int) -> Tuple[set, set]:
-    filas = conn.execute(text("""
-        SELECT l.Clave, l.Email FROM correo.ListaNegra AS l
-        INNER JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga AND k.Estado = 'VIGENTE'
-        WHERE k.IdEntidad = :e"""), {"e": int(id_entidad)}).fetchall()
+SQL_LISTA_NEGRA = """
+    SELECT l.Clave, l.Email FROM correo.ListaNegra AS l
+    LEFT JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga
+    WHERE l.Activo = 1 AND (l.IdCarga IS NULL OR k.Estado = 'VIGENTE')
+      AND (l.Alcance = 'TODOS'
+           OR (ISNULL(l.Alcance, 'BANCO') = 'BANCO' AND ISNULL(l.IdEntidad, k.IdEntidad) = :e)
+           OR (l.Alcance = 'CARTERA' AND l.IdCartera = :c))"""
+
+
+FALTA_FASE1C = "Falta ejecutar tools/sql/correos_fase1c_gestion_20261214.sql en CobAuto."
+
+
+def verificar_fase1c(conn) -> None:
+    if (conn.execute(text("SELECT COL_LENGTH('correo.ListaNegra', 'Alcance')")).scalar() is None
+            or conn.execute(text("SELECT OBJECT_ID('correo.Correccion')")).scalar() is None):
+        raise CorreosInvalido(FALTA_FASE1C)
+
+
+def leer_lista_negra(conn, id_entidad: int, idcartera: int) -> Tuple[set, set]:
+    """Lista negra que aplica a la cartera: general, de su banco o de la cartera (fase 1c)."""
+    verificar_fase1c(conn)
+    filas = conn.execute(text(SQL_LISTA_NEGRA), {"e": int(id_entidad), "c": int(idcartera)}).fetchall()
     return {c for c, _ in filas if c}, {e for _, e in filas if e}
+
+
+def leer_correcciones(conn) -> Dict[str, str]:
+    return {str(o): str(c) for o, c in conn.execute(text(
+        "SELECT EmailOriginal, EmailCorregido FROM correo.Correccion WHERE Activo = 1")).fetchall()}
 
 
 def leer_correos_archivos(conn, id_entidad: int) -> pd.DataFrame:
@@ -726,7 +805,7 @@ def leer_correos_archivos(conn, id_entidad: int) -> pd.DataFrame:
         SELECT c.Clave AS CLAVE, c.Email AS EMAIL, ISNULL(k.Fuente, 'ARCHIVO') AS FUENTE
         FROM correo.CorreoArchivo AS c
         INNER JOIN correo.Carga AS k ON k.IdCarga = c.IdCarga AND k.Estado = 'VIGENTE'
-        WHERE k.IdEntidad = :e"""), {"e": int(id_entidad)}).fetchall()
+        WHERE k.IdEntidad = :e OR k.IdEntidad IS NULL"""), {"e": int(id_entidad)}).fetchall()  # NULL: correos para todos los bancos (Search)
     return pd.DataFrame([tuple(f) for f in filas], columns=["CLAVE", "EMAIL", "FUENTE"])
 
 
@@ -775,7 +854,8 @@ def generar(conn, idcartera: int, opciones: Opciones, bi_engine=None) -> Dict[st
             avisos.append(f"Bases internas no disponibles: {exc}. La base sale sin esos correos.")
     resultado = armar(cuentas, leer_estado(conn, cartera.idcartera), pd.concat(otras, ignore_index=True),
                       leer_supresion(conn, id_entidad, opciones.quitar_temporales),
-                      leer_lista_negra(conn, id_entidad), opciones, revisar_moneda=cartera.revisar_moneda)
+                      leer_lista_negra(conn, id_entidad, cartera.idcartera), opciones,
+                      revisar_moneda=cartera.revisar_moneda, correcciones=leer_correcciones(conn))
     resultado["resumen"]["avisos"] = avisos
     resultado["resumen"]["idcartera"] = cartera.idcartera
     resultado["cartera"] = cartera

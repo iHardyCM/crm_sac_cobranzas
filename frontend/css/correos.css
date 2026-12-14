@@ -49,5 +49,16 @@
 .co-aviso{pointer-events:auto;display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:#12345a;color:#fff;font-size:13.5px;box-shadow:0 14px 34px rgba(8,28,52,.28)}
 .co-aviso span{flex:1}.co-aviso.error{background:#9b2923}
 .co-page .co-aviso button{background:none;border:0;color:inherit;padding:0 2px;min-height:0;font-size:18px;line-height:1}
+.co-crece{flex:1 1 260px}.co-crece input{width:100%!important}
+.co-tabla-alta{max-height:340px;overflow:auto}
+.co-tabla-alta thead th{position:sticky;top:0;background:#fff}
+.co-page td input.co-corregir{border:1px solid #c5d3e1;border-radius:7px;padding:4px 7px;font:inherit;font-size:13px;width:240px}
+.co-page td input.co-corregir.sugerido{background:#f2fbf3;border-color:#8cc79a}
+.co-busqueda{display:grid;gap:10px;margin-top:12px}.co-busqueda:empty{display:none}
+.co-correo{border:1px solid #e1e9f1;border-radius:12px;padding:12px 14px;display:grid;gap:6px}
+.co-correo header{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.co-correo header b{font-size:15px;word-break:break-all}
+.co-correo small{color:var(--co-muted)}
+.co-chip.malo{background:#fff0ef;color:#9b2923}.co-chip.bien{background:#eef8f0;color:#286133}.co-chip.aviso{background:#fff6e6;color:#8a5a00}
+.co-page button.co-link{background:none;border:0;color:var(--co-blue);padding:0;min-height:0;font-size:12.5px;font-weight:650}
 @media(max-width:1200px){.co-par{grid-template-columns:1fr}}
 @media(max-width:600px){.co-page{padding:14px 12px 80px}.co-card{padding:15px}.co-campo select{min-width:0;width:100%}}

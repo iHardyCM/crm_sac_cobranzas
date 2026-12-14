@@ -188,7 +188,7 @@ def test_base_interbank_reglas():
     assert motivos["malo@x.com"] == "DEVOLUCIÓN: Mailbox_Notfound"
     assert motivos["u@x.com"] == "TIPO DE CARTERA: TRANSACCION"
     assert motivos["a@x.com"] == "TIPO DE CARTERA: CANCELACION SIN NOTA DE ABONO"
-    assert motivos["otro@x.com"] == "NO ESTÁ EN LA ASIGNACIÓN"
+    assert "otro@x.com" not in motivos and r["resumen"]["correos_otras_carteras"] == 1   # cliente de otra cartera
     # PDP vigente y cuenta judicial no salen: van a revisar
     assert set(r["revisar"].EMAIL) == {"j@x.com", "j2@x.com"}
     assert "Cuenta judicial" in r["revisar"].MOTIVO_REVISION.iloc[0] and "PDP VIGENTE" in r["revisar"].MOTIVO_REVISION.iloc[0]
@@ -231,10 +231,11 @@ def test_archivos_interbank_con_variables_de_teleprom():
     assert list(base.columns) == ["Correo", "Nombre", "Dato1", "Dato2", "Dato3", "Dato4", "Dato5", "Dato6"]
     assert base.iloc[0].to_dict()["Dato5"] == "1,500.00" and base.iloc[0].to_dict()["Dato6"] == "960.00"
     assert base.iloc[0].Dato2 == "OPTIMO+CAPITAL" and base.iloc[0].Dato1 == "10001351"
-    z = zipfile.ZipFile(io.BytesIO(ce.zip_envio(r)))
-    control = [n for n in z.namelist() if n.startswith("CONTROL_")][0]
-    hojas = pd.ExcelFile(io.BytesIO(z.read(control))).sheet_names
-    assert hojas[:3] == ["RESUMEN", "QUITADOS", "REVISAR"] and "IMPORTE_CON_CAPITAL" in hojas
+    todos = ce.archivos(r)
+    assert set(todos) == {"base", "control"} and todos["control"][0].startswith("CONTROL_CORREOS_")
+    hojas = pd.ExcelFile(io.BytesIO(todos["control"][1])).sheet_names
+    assert hojas[:3] == ["RESUMEN", "QUITADOS", "REVISAR"]
+    assert {"IMPORTE_CON_CAPITAL", "INVALIDOS", "CORREGIDOS"} <= set(hojas)
 
 
 def test_archivos_mibanco_cliente_y_operacion():
@@ -249,6 +250,7 @@ def test_archivos_mibanco_cliente_y_operacion():
     assert cliente.to_dict("records") == [{"DOCUMENTO": "00000620", "EMAIL": "a@x.com", "NOMBRE": "A",
                                            "DEUDA_TOTAL": "150", "CAPITAL": "130"}]
     assert list(operacion.OPERACION) == ["1", "2"] and list(operacion.CAPITAL) == ["90", "40"]
+    assert set(ce.archivos(r)) == {"base", "operacion", "control"}
 
 
 class _Res:
@@ -298,3 +300,31 @@ def test_guardar_historico_por_remitente_y_sin_repetir_ids():
                                                            "noria@movistar.pe": 3, "z@x.com": 3}
     assert all(isinstance(f["IdTeleprom"], int) for f in filas)
     assert "NOT EXISTS" in next(q for q in conn.sql if q.startswith("INSERT INTO correo.Devolucion"))
+
+
+def test_guardar_correos_de_search_para_todos_los_bancos():
+    conn = _Conn()
+    filas = pd.DataFrame({"Documento": ["1234567", "1234567", "48715048", ""], "Email": ["A@x.com", "a@x.com", "no-es", "b@x.com"]})
+    n = cs.guardar_correos(conn, filas, "search", "Busqueda_1.xlsx", "40000000")
+    assert n == 1
+    carga = next(q for q in conn.sql if q.startswith("INSERT INTO correo.Carga"))
+    assert "'CORREOS'" in carga
+    assert cs.guardar_correos(conn, filas.iloc[0:0], "SEARCH", "x", "u") == 0
+
+
+def test_correccion_reemplaza_al_original_y_lista_de_invalidos():
+    cuentas = cs.cuentas_interbank(_ibk().iloc[:2])
+    otras = _otras(("10001351", "juan@gmial.com", "SEARCH"), ("10001351", "malo@x", "SEARCH"),
+                   ("10001351", "rebote@x.com", "SEARCH"))
+    supresion = {"juan@gmial.com": "INVALIDO", "rebote@x.com": "INVALIDO"}
+    r = cs.armar(cuentas, {}, otras, supresion, (set(), set()), cs.Opciones())
+    inv = r["invalidos"].set_index("EMAIL")
+    assert inv.loc["juan@gmial.com", "SUGERENCIA"] == "juan@gmail.com"
+    assert set(inv.index) == {"juan@gmial.com", "malo@x", "rebote@x.com"}
+    # Corregido: el correcto entra, con su original anotado; ya no aparece como inválido
+    r = cs.armar(cuentas, {}, otras, supresion, (set(), set()), cs.Opciones(),
+                 correcciones={"juan@gmial.com": "juan@gmail.com", "rebote@x.com": "j@x.com"})
+    base = r["base"].set_index("EMAIL")
+    assert base.loc["juan@gmail.com", "CORREGIDO_DE"] == "juan@gmial.com"
+    assert base.loc["j@x.com", "CORREGIDO_DE"] == "rebote@x.com" and "ASIGNACION" in base.loc["j@x.com", "FUENTE"]
+    assert set(r["invalidos"].EMAIL) == {"malo@x"} and r["resumen"]["corregidos"] == 2

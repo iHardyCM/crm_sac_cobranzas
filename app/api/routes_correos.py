@@ -1,7 +1,9 @@
 """Correos de cobranza: cargas de Teleprom, correos y lista negra; base de envío por cartera (14/12/2026).
 
 Seguridad: sesión con clave definitiva y perfil de visión global (administración y jefes), como Segmentos.
-La base generada se guarda unos minutos en una carpeta temporal del servidor y se baja con su token.
+La base generada se guarda unas horas en una carpeta temporal del servidor; cada archivo (base, base por operación,
+control) se baja directo con su token (fase 1c, sin .zip).
+Fase 1c: buscador de correos o documentos, correcciones de correos y lista negra sin archivo.
 """
 import json
 import logging
@@ -20,6 +22,7 @@ from app.core import autorizacion_carteras as autorizacion
 from app.core.auth_dependencies import requiere_clave_definitiva
 from app.core.db_siscob import engine_siscob
 from app.services import correos_export
+from app.services import correos_gestion as gestion
 from app.services import correos_service as correos
 
 router = APIRouter()
@@ -29,6 +32,8 @@ MAX_BYTES = 200 * 1024 * 1024   # la descarga histórica de Teleprom (.zip) pesa
 EXTENSIONES = (".xlsx", ".xlsm", ".xls", ".csv", ".zip")
 CARPETA = Path(tempfile.gettempdir()) / "crm_correos"
 VIGENCIA_SEGUNDOS = 2 * 3600
+TIPOS_ARCHIVO = ("base", "operacion", "control")
+MAX_INVALIDOS_PANTALLA = 500
 MENSAJE_ERROR = "No se pudo completar la operación de correos. Intenta nuevamente."
 
 
@@ -149,10 +154,15 @@ def _limpiar_carpeta() -> None:
             pass
 
 
+def _filas(df, columnas, limite: int):
+    datos = df[columnas].head(limite).astype(object)
+    return datos.where(datos.notna(), None).to_dict("records")
+
+
 @router.post("/generar")
 async def generar(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
     """cuerpo: {idcartera, opciones: {quitar_condiciones, quitar_pdp, quitar_temporales, usar_bases_internas,
-    usar_archivos}}. Devuelve el resumen y un token para bajar el .zip (base + control)."""
+    usar_archivos}}. Devuelve el resumen, los archivos para bajar (con un token) y los inválidos para corregir."""
     _exigir_perfil(usuario)
     try:
         idcartera = int(cuerpo.get("idcartera"))
@@ -163,14 +173,18 @@ async def generar(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
     def tarea():
         with engine_siscob.connect() as conn:
             r = correos.generar(conn, idcartera, opciones)
-        contenido = correos_export.zip_envio(r)
         _limpiar_carpeta()
         token = secrets.token_urlsafe(16)
-        nombre = f"CORREOS_{r['cartera'].codigo}_{time.strftime('%Y%m%d_%H%M')}.zip"
-        (CARPETA / f"{token}.zip").write_bytes(contenido)
-        (CARPETA / f"{token}.json").write_text(json.dumps({"nombre": nombre, "usuario": usuario["dni"]}), "utf-8")
+        nombres = {}
+        for tipo, (nombre, contenido) in correos_export.archivos(r).items():
+            (CARPETA / f"{token}_{tipo}.xlsx").write_bytes(contenido)
+            nombres[tipo] = nombre
+        (CARPETA / f"{token}.json").write_text(json.dumps({"archivos": nombres, "usuario": usuario["dni"]}), "utf-8")
         logger.info("Correos cartera=%s usuario=%s resumen=%s", idcartera, usuario.get("dni"), r["resumen"])
-        return {"token": token, "nombre": nombre, "resumen": r["resumen"]}
+        return {"token": token, "archivos": [{"tipo": t, "nombre": n} for t, n in nombres.items()],
+                "resumen": r["resumen"],
+                "invalidos": _filas(r["invalidos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"],
+                                    MAX_INVALIDOS_PANTALLA)}
     try:
         return await run_in_threadpool(tarea)
     except correos.CorreosInvalido as exc:
@@ -179,16 +193,109 @@ async def generar(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
         raise _error("generar", usuario)
 
 
-@router.get("/descarga/{token}")
-async def descarga(token: str, usuario: Dict = Usuario):
+@router.get("/descarga/{token}/{tipo}")
+async def descarga(token: str, tipo: str, usuario: Dict = Usuario):
     _exigir_perfil(usuario)
-    if not re.fullmatch(r"[A-Za-z0-9_\-]{10,40}", token or ""):
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{10,40}", token or "") or tipo not in TIPOS_ARCHIVO:
         raise HTTPException(status_code=404, detail="La descarga no existe.")
-    zip_, meta = CARPETA / f"{token}.zip", CARPETA / f"{token}.json"
-    if not zip_.exists() or not meta.exists():
-        raise HTTPException(status_code=404, detail="La descarga venció; vuelve a generar la base.")
+    archivo, meta = CARPETA / f"{token}_{tipo}.xlsx", CARPETA / f"{token}.json"
+    if not archivo.exists() or not meta.exists():
+        raise HTTPException(status_code=404, detail="La descarga venció; vuelve a armar la base.")
     datos = json.loads(meta.read_text("utf-8"))
     if str(datos.get("usuario")) != str(usuario.get("dni")):
         raise HTTPException(status_code=404, detail="La descarga no existe.")
-    return Response(zip_.read_bytes(), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{datos["nombre"]}"'})
+    return Response(archivo.read_bytes(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{datos["archivos"][tipo]}"'})
+
+
+# ---------------------------------------------------------------- gestión (fase 1c)
+async def _correr(contexto: str, usuario: Dict, tarea, escribe: bool = False):
+    def envoltura():
+        with (engine_siscob.begin() if escribe else engine_siscob.connect()) as conn:
+            return tarea(conn)
+    try:
+        return await run_in_threadpool(envoltura)
+    except correos.CorreosInvalido as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception:
+        raise _error(contexto, usuario)
+
+
+@router.get("/buscar")
+async def buscar(q: str = "", usuario: Dict = Usuario):
+    """Un correo o un documento: devoluciones, fuentes, corrección y lista negra."""
+    _exigir_perfil(usuario)
+    return await _correr("buscar", usuario, lambda conn: gestion.buscar(conn, q))
+
+
+@router.post("/correcciones")
+async def guardar_correcciones(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
+    """cuerpo: {pares: [{original, corregido}]} — uno a uno o varios desde la lista de inválidos."""
+    _exigir_perfil(usuario)
+    pares = cuerpo.get("pares") or []
+    if not isinstance(pares, list) or not pares:
+        raise HTTPException(status_code=400, detail="No hay correcciones para guardar.")
+    return await _correr("correcciones", usuario,
+                         lambda conn: gestion.guardar_correcciones(conn, pares[:5000], usuario["dni"]), escribe=True)
+
+
+@router.post("/correcciones/anular")
+async def anular_correccion(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
+    _exigir_perfil(usuario)
+
+    def tarea(conn):
+        if not gestion.anular_correccion(conn, cuerpo.get("original")):
+            raise HTTPException(status_code=404, detail="La corrección no existe o ya estaba anulada.")
+        return {"ok": True}
+    return await _correr("anular corrección", usuario, tarea, escribe=True)
+
+
+@router.post("/correcciones/archivo")
+async def correcciones_archivo(archivo: UploadFile = File(...), confirmar: Optional[str] = Form(None),
+                               usuario: Dict = Usuario):
+    """Columna A el correo original, B el corregido. Sin confirmar solo muestra cuántos pares trae."""
+    _exigir_perfil(usuario)
+    nombre, contenido = await _leer(archivo)
+
+    def tarea(conn):
+        leido = gestion.leer_archivo_correcciones(contenido, nombre)
+        if (confirmar or "").lower() not in ("1", "true", "si", "sí"):
+            return dict(leido["resumen"], guardadas=None)
+        return dict(leido["resumen"], **gestion.guardar_correcciones(conn, leido["pares"], usuario["dni"], "ARCHIVO"))
+    return await _correr("correcciones archivo", usuario, tarea, escribe=True)
+
+
+@router.get("/lista-negra")
+async def lista_negra(usuario: Dict = Usuario):
+    _exigir_perfil(usuario)
+    return await _correr("lista negra", usuario, lambda conn: gestion.listar_lista_negra(conn))
+
+
+@router.post("/lista-negra")
+async def agregar_lista_negra(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
+    """cuerpo: {documento?, email?, alcance: TODOS|BANCO|CARTERA, id_entidad?, idcartera?, motivo?}"""
+    _exigir_perfil(usuario)
+
+    def entero(v):
+        return int(v) if str(v or "").strip().isdigit() else None
+
+    def tarea(conn):
+        nuevo = gestion.agregar_lista_negra(conn, cuerpo.get("documento"), cuerpo.get("email"), cuerpo.get("alcance"),
+                                            entero(cuerpo.get("id_entidad")), entero(cuerpo.get("idcartera")),
+                                            cuerpo.get("motivo"), usuario["dni"])
+        return {"IdListaNegra": nuevo}
+    return await _correr("agregar lista negra", usuario, tarea, escribe=True)
+
+
+@router.post("/lista-negra/{id_lista}/levantar")
+async def levantar_lista_negra(id_lista: int, usuario: Dict = Usuario):
+    _exigir_perfil(usuario)
+
+    def tarea(conn):
+        if not gestion.levantar_lista_negra(conn, id_lista, usuario["dni"]):
+            raise HTTPException(status_code=404, detail="No existe o ya estaba levantada.")
+        return {"ok": True}
+    return await _correr("levantar lista negra", usuario, tarea, escribe=True)

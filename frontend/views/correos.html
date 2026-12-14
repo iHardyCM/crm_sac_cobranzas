@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/correos.css?v=ec937af509">
+    <link rel="stylesheet" href="../css/correos.css?v=4503b698fc">
 </head>
 <body>
 <main class="co-page">
@@ -60,8 +60,18 @@
                     <div><h3>Quitados por motivo</h3><ul id="motivos" class="co-lista"></ul></div>
                     <div><h3>Correos por fuente</h3><ul id="fuentes" class="co-lista"></ul></div>
                 </div>
-                <div class="co-acciones">
-                    <button id="btnDescargar" type="button">Descargar base y control (.zip)</button>
+                <div class="co-acciones" id="descargas"></div>
+                <div id="bloqueInvalidos" hidden>
+                    <h3>Inválidos de esta cartera</h3>
+                    <p class="co-ayuda">Correos de clientes de la cartera que salieron por inválidos o mal escritos. Escribe el correcto (si hay sugerencia ya viene puesta), guarda y la base se vuelve a armar. La corrección queda para todos los bancos.</p>
+                    <div class="co-tabla co-tabla-alta"><table>
+                        <thead><tr><th>Documento</th><th>Nombre</th><th>Correo</th><th>Motivo</th><th>Correcto</th></tr></thead>
+                        <tbody id="invalidos"></tbody>
+                    </table></div>
+                    <div class="co-acciones">
+                        <button id="btnCorregirInvalidos" type="button">Guardar correcciones y volver a armar</button>
+                        <span id="estadoInvalidos" class="co-estado" role="status"></span>
+                    </div>
                 </div>
             </div>
         </section>
@@ -99,10 +109,71 @@
         </section>
     </div>
 
-    <!-- 3. Cargas -->
+    <div class="co-par">
+        <!-- 3. Buscar y corregir -->
+        <section class="co-card" aria-labelledby="tBuscar">
+            <div class="co-titulo">
+                <span class="co-num" aria-hidden="true">3</span>
+                <div>
+                    <h2 id="tBuscar">Buscar y corregir</h2>
+                    <p>Busca un correo o un documento: devoluciones de Teleprom, de dónde viene, si tiene corrección y si está en lista negra.</p>
+                </div>
+            </div>
+            <div class="co-fila">
+                <label class="co-campo co-crece">Correo o documento <input id="txtBuscar" type="search" placeholder="juan@gmial.com o 45678912" maxlength="320"></label>
+                <button id="btnBuscar" type="button">Buscar</button>
+            </div>
+            <div id="resultadoBuscar" class="co-busqueda" aria-live="polite"></div>
+            <h3>Correcciones por archivo</h3>
+            <p class="co-ayuda">Columna A el correo original, columna B el corregido (con o sin cabecera). Valen para todos los bancos.</p>
+            <div class="co-fila">
+                <label class="co-campo">Archivo <input id="archivoCorrecciones" type="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
+                <button id="btnRevisarCorrecciones" type="button" class="co-secundario">Revisar</button>
+                <button id="btnGuardarCorrecciones" type="button" disabled>Guardar correcciones</button>
+            </div>
+            <span id="estadoCorrecciones" class="co-estado" role="status"></span>
+        </section>
+
+        <!-- 4. Lista negra -->
+        <section class="co-card" aria-labelledby="tLista">
+            <div class="co-titulo">
+                <span class="co-num" aria-hidden="true">4</span>
+                <div>
+                    <h2 id="tLista">Lista negra</h2>
+                    <p>Para los casos que reportan uno a uno. General (todos los bancos), de un banco o de una cartera. Se puede levantar.</p>
+                </div>
+            </div>
+            <div class="co-fila">
+                <label class="co-campo">Documento <input id="lnDocumento" type="text" maxlength="20" placeholder="Opcional"></label>
+                <label class="co-campo">Correo <input id="lnEmail" type="text" maxlength="320" placeholder="Opcional"></label>
+            </div>
+            <div class="co-fila" style="margin-top:10px">
+                <label class="co-campo">Alcance
+                    <select id="lnAlcance">
+                        <option value="CARTERA">Una cartera</option>
+                        <option value="BANCO">Un banco</option>
+                        <option value="TODOS">Todos los bancos</option>
+                    </select>
+                </label>
+                <label class="co-campo" id="campoLnBanco" hidden>Banco <select id="lnEntidad"></select></label>
+                <label class="co-campo" id="campoLnCartera">Cartera <select id="lnCartera"></select></label>
+            </div>
+            <div class="co-fila" style="margin-top:10px">
+                <label class="co-campo co-crece">Motivo <input id="lnMotivo" type="text" maxlength="200" placeholder="Pedido del banco, reclamo del cliente…"></label>
+                <button id="btnListaNegra" type="button">Agregar</button>
+            </div>
+            <span id="estadoListaNegra" class="co-estado" role="status"></span>
+            <div class="co-tabla co-tabla-alta" style="margin-top:12px"><table>
+                <thead><tr><th>Documento</th><th>Correo</th><th>Alcance</th><th>Motivo</th><th>Origen</th><th>Fecha</th><th></th></tr></thead>
+                <tbody id="listaNegra"><tr><td colspan="7">Cargando…</td></tr></tbody>
+            </table></div>
+        </section>
+    </div>
+
+    <!-- 5. Cargas -->
     <section class="co-card" aria-labelledby="tCargas">
         <div class="co-titulo">
-            <span class="co-num" aria-hidden="true">3</span>
+            <span class="co-num" aria-hidden="true">5</span>
             <div>
                 <h2 id="tCargas">Archivos cargados</h2>
                 <p>Una carga anulada deja de usarse al armar la base (no se borra).</p>
@@ -118,6 +189,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=1eb9bf27b6"></script>
+<script src="../js/correos.js?v=efc1ebe99d"></script>
 </body>
 </html>

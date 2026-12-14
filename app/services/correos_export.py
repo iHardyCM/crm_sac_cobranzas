@@ -1,10 +1,10 @@
-"""Archivos de la base de correos: base para Teleprom (por cliente y, en MiBanco, por operación) y Excel de control."""
+"""Archivos de la base de correos: base para Teleprom (por cliente y, en MiBanco, por operación) y Excel de control.
+Desde la fase 1c (14/12/2026) cada archivo se baja directo con su botón; ya no se arma un .zip."""
 from __future__ import annotations
 
 import io
-import zipfile
 from datetime import date
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 from openpyxl import Workbook
@@ -96,6 +96,9 @@ ETIQUETAS = [
     ("deuda_total_base", "Deuda total de los clientes de la base"), ("capital_base", "Capital de los clientes de la base"),
     ("importe_base", "Importe de cancelación de los clientes de la base"),
     ("revisar", "Correos para revisar (hoja REVISAR)"), ("sospechosos", "Correos con dominio sospechoso"),
+    ("corregidos", "Correos de la base que entraron corregidos (hoja CORREGIDOS)"),
+    ("invalidos", "Correos inválidos de la cartera para corregir (hoja INVALIDOS)"),
+    ("correos_otras_carteras", "Correos de clientes de otras carteras (no son de esta base; no se cuentan)"),
 ]
 
 
@@ -159,17 +162,20 @@ def control(r: Dict[str, Any]) -> bytes:
         hoja(wb, "REVISAR_MONEDA", r["moneda"], ["DOCUMENTO", "OPERACION", "NOMBRE", "MONEDA", "DEUDA_TOTAL", "CAPITAL"],
              texto=("DOCUMENTO", "OPERACION"), numeros=("DEUDA_TOTAL", "CAPITAL"))
     hoja(wb, "DOMINIOS_SOSPECHOSOS", r["sospechosos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "OBSERVACION"], texto=("DOCUMENTO",))
+    hoja(wb, "INVALIDOS", r["invalidos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"], texto=("DOCUMENTO",))
+    hoja(wb, "CORREGIDOS", r["base"][r["base"].CORREGIDO_DE.notna()].drop_duplicates(["CLAVE", "EMAIL"]),
+         ["DOCUMENTO", "CORREGIDO_DE", "EMAIL", "NOMBRE"], texto=("DOCUMENTO",))
     hoja(wb, "CONDICIONES", r["condiciones"], ["CONDICION", "ESTADO_PDP", "CLIENTES"])
     salida = io.BytesIO()
     wb.save(salida)
     return salida.getvalue()
 
 
-def zip_envio(r: Dict[str, Any]) -> bytes:
-    salida = io.BytesIO()
+def archivos(r: Dict[str, Any]) -> Dict[str, Tuple[str, bytes]]:
+    """{tipo: (nombre, contenido)} con tipo base · operacion (solo MiBanco) · control, para bajarlos uno a uno."""
+    salida: Dict[str, Tuple[str, bytes]] = {}
+    for nombre, contenido in bases(r).items():
+        salida["operacion" if nombre.endswith("_OPERACION.xlsx") else "base"] = (nombre, contenido)
     fecha = date.today().strftime("%Y%m%d")
-    with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as z:
-        for nombre, contenido in bases(r).items():
-            z.writestr(nombre, contenido)
-        z.writestr(f"CONTROL_CORREOS_{r['cartera'].codigo}_{fecha}.xlsx", control(r))
-    return salida.getvalue()
+    salida["control"] = (f"CONTROL_CORREOS_{r['cartera'].codigo}_{fecha}.xlsx", control(r))
+    return salida

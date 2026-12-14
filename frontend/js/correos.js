@@ -1,4 +1,5 @@
 // Correos de cobranza (14/12/2026): base de envío para Teleprom y cargas de archivos.
+// Fase 1c: descarga directa de cada archivo, inválidos de la cartera para corregir, buscador, correcciones y lista negra.
 // Las reglas (fuentes, devoluciones, condiciones, tipo de cartera) están en el backend (/correos/*); aquí solo se muestran.
 const CORREOS_API = `${location.protocol}//${location.hostname}:8000/correos`;
 const co = id => document.getElementById(id);
@@ -11,7 +12,9 @@ const CATEGORIA_TEXTO = {
     PERMANENTE: "Rebote o rechazo", INVALIDO: "Inválido", DESUSCRITO: "Desuscrito (solo este banco)",
     SPAM: "Spam (solo este banco)", OTRO: "Otro fallido"
 };
-const coEstado = { token: null, nombre: null, entidades: [] };
+const coEstado = { token: null, archivos: [], entidades: [] };
+const ARCHIVO_TEXTO = { base: "Descargar base", operacion: "Base por operación", control: "Control" };
+const ALCANCE_TEXTO = { TODOS: "Todos los bancos", BANCO: "Banco", CARTERA: "Cartera" };
 
 function coMensaje(texto, error = false) {
     const caja = co("mensaje");
@@ -88,6 +91,19 @@ function coMostrarResumen(r) {
     co("resultado").hidden = false;
 }
 
+function coPintarDescargas() {
+    co("descargas").innerHTML = coEstado.archivos.map(a =>
+        `<button type="button" class="${a.tipo === "control" ? "co-secundario" : ""}" data-descargar="${coEsc(a.tipo)}" title="${coEsc(a.nombre)}">${coEsc(ARCHIVO_TEXTO[a.tipo] || a.tipo)}</button>`).join("");
+}
+
+function coPintarInvalidos(invalidos, total) {
+    co("bloqueInvalidos").hidden = !invalidos.length;
+    coEstadoLocal("estadoInvalidos", total > invalidos.length ? `Se muestran ${coNum(invalidos.length)} de ${coNum(total)}; el resto está en la hoja INVALIDOS del control.` : "");
+    co("invalidos").innerHTML = invalidos.map(f => `
+        <tr><td>${coEsc(f.DOCUMENTO)}</td><td>${coEsc(f.NOMBRE)}</td><td>${coEsc(f.EMAIL)}</td><td>${coEsc(f.MOTIVO)}</td>
+            <td><input class="co-corregir${f.SUGERENCIA ? " sugerido" : ""}" data-original="${coEsc(f.EMAIL)}" value="${coEsc(f.SUGERENCIA || "")}" placeholder="correo correcto" aria-label="Correo correcto de ${coEsc(f.EMAIL)}"></td></tr>`).join("");
+}
+
 async function coGenerar() {
     const boton = co("btnGenerar");
     coOcupado(boton, true);
@@ -99,9 +115,12 @@ async function coGenerar() {
             body: JSON.stringify({ idcartera: Number(co("selCartera").value), opciones: coOpciones() })
         });
         coEstado.token = datos.token;
-        coEstado.nombre = datos.nombre;
+        coEstado.archivos = datos.archivos || [];
         coMostrarResumen(datos.resumen);
-        coEstadoLocal("estadoBase", `Lista: ${coNum(datos.resumen.correos_base)} correos.`, "ok");
+        coPintarDescargas();
+        coPintarInvalidos(datos.invalidos || [], datos.resumen.invalidos || 0);
+        const corregidos = datos.resumen.corregidos ? ` (${coNum(datos.resumen.corregidos)} corregidos)` : "";
+        coEstadoLocal("estadoBase", `Lista: ${coNum(datos.resumen.correos_base)} correos${corregidos}.`, "ok");
     } catch (error) {
         coEstadoLocal("estadoBase", error.message, "error");
     } finally {
@@ -109,17 +128,196 @@ async function coGenerar() {
     }
 }
 
-async function coDescargar() {
-    if (!coEstado.token) return;
+async function coDescargar(tipo) {
+    const archivo = coEstado.archivos.find(a => a.tipo === tipo);
+    if (!coEstado.token || !archivo) return;
     try {
-        const r = await fetchConSesion(`${CORREOS_API}/descarga/${encodeURIComponent(coEstado.token)}`);
+        const r = await fetchConSesion(`${CORREOS_API}/descarga/${encodeURIComponent(coEstado.token)}/${encodeURIComponent(tipo)}`);
         if (!r.ok) throw new Error(await mensajeErrorRespuesta(r, "No se pudo descargar."));
         const enlace = document.createElement("a");
         enlace.href = URL.createObjectURL(await r.blob());
-        enlace.download = coEstado.nombre || "correos.zip";
+        enlace.download = archivo.nombre;
         document.body.appendChild(enlace);
         enlace.click();
         setTimeout(() => { URL.revokeObjectURL(enlace.href); enlace.remove(); }, 1000);
+    } catch (error) {
+        coMensaje(error.message, true);
+    }
+}
+
+async function coGuardarPares(pares) {
+    const r = await coPedir(`${CORREOS_API}/correcciones`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pares })
+    });
+    if (r.errores?.length) {
+        coMensaje(`No se guardaron ${r.errores.length}: ${r.errores.slice(0, 3).map(e => `${e.original} (${e.motivo})`).join("; ")}`, true);
+    }
+    return r;
+}
+
+async function coCorregirInvalidos() {
+    const pares = Array.from(co("invalidos").querySelectorAll("input.co-corregir"))
+        .filter(i => i.value.trim()).map(i => ({ original: i.dataset.original, corregido: i.value.trim() }));
+    if (!pares.length) { coEstadoLocal("estadoInvalidos", "Escribe al menos un correo correcto.", "error"); return; }
+    const boton = co("btnCorregirInvalidos");
+    coOcupado(boton, true);
+    try {
+        const r = await coGuardarPares(pares);
+        coMensaje(`${coNum(r.guardadas)} correcciones guardadas. Volviendo a armar la base…`);
+        await coGenerar();
+    } catch (error) {
+        coEstadoLocal("estadoInvalidos", error.message, "error");
+    } finally {
+        coOcupado(boton, false);
+    }
+}
+
+// ---------------------------------------------------------------- buscar y corregir
+function coPintarCorreo(c) {
+    const devol = c.devoluciones || [];
+    const fuentes = (c.fuentes || []).map(f => `${f.Fuente} (${coNum(f.Documentos)} doc.)`).join(" · ") || "sin cargas de correos";
+    const chips = [c.sintaxis_ok ? "" : '<span class="co-chip malo">Sintaxis inválida</span>',
+        c.correccion && c.correccion.original === c.email ? `<span class="co-chip aviso">Se corrige a ${coEsc(c.correccion.corregido)}</span>` : "",
+        c.correccion && c.correccion.corregido === c.email ? `<span class="co-chip bien">Corrección de ${coEsc(c.correccion.original)}</span>` : "",
+        devol.length ? "" : '<span class="co-chip bien">Sin devoluciones</span>'].join("");
+    const anular = c.correccion ? `<button type="button" class="co-link" data-anular-correccion="${coEsc(c.correccion.original)}">Anular corrección</button>` : "";
+    return `<article class="co-correo">
+        <header><b>${coEsc(c.email)}</b>${chips}</header>
+        <small>Fuentes: ${coEsc(fuentes)}</small>
+        ${devol.length ? `<ul class="co-lista">${devol.map(d => `<li><span>${coEsc(CATEGORIA_TEXTO[d.Categoria] || d.Categoria)} · ${coEsc(d.Causa || "")} · ${coEsc(d.Banco)}</span><b>${coNum(d.Veces)} · ${coEsc(coFecha(d.Ultima))}</b></li>`).join("")}</ul>` : ""}
+        <div class="co-fila">
+            <input class="co-corregir" data-original="${coEsc(c.email)}" placeholder="correo correcto" aria-label="Correo correcto">
+            <button type="button" class="co-secundario" data-corregir="${coEsc(c.email)}">Corregir</button>
+            <button type="button" class="co-link" data-negra="${coEsc(c.email)}">Pasar a lista negra</button>
+            ${anular}
+        </div>
+    </article>`;
+}
+
+async function coBuscar() {
+    const q = co("txtBuscar").value.trim();
+    if (!q) return;
+    const boton = co("btnBuscar");
+    coOcupado(boton, true);
+    try {
+        const r = await coPedir(`${CORREOS_API}/buscar?q=${encodeURIComponent(q)}`);
+        const negra = (r.lista_negra || []).length
+            ? `<article class="co-correo"><header><b>En lista negra</b></header><ul class="co-lista">${r.lista_negra.map(l => `<li><span>${coEsc(l.Documento || l.Email)} · ${coEsc(ALCANCE_TEXTO[l.Alcance] || l.Alcance)} ${coEsc(l.Banco || (l.IdCartera ?? ""))} · ${coEsc(l.Motivo || "")}</span><b>${coEsc(l.Origen)}</b></li>`).join("")}</ul></article>` : "";
+        const vacio = r.correos.length ? "" : `<p>${r.tipo === "DOCUMENTO" ? "Ese documento no tiene correos en los archivos cargados (Search, banco). Puede tenerlos en la asignación." : ""}</p>`;
+        co("resultadoBuscar").innerHTML = r.correos.map(coPintarCorreo).join("") + negra + vacio
+            + (r.tipo === "DOCUMENTO" ? `<div><button type="button" class="co-link" data-negra-doc="${coEsc(r.texto)}">Pasar el documento a lista negra</button></div>` : "");
+    } catch (error) {
+        co("resultadoBuscar").innerHTML = `<p class="co-estado error">${coEsc(error.message)}</p>`;
+    } finally {
+        coOcupado(boton, false);
+    }
+}
+
+async function coAccionBusqueda(e) {
+    const d = e.target?.dataset || {};
+    try {
+        if (d.corregir) {
+            const input = e.target.parentElement.querySelector("input.co-corregir");
+            if (!input.value.trim()) { input.focus(); return; }
+            const r = await coGuardarPares([{ original: d.corregir, corregido: input.value.trim() }]);
+            if (r.guardadas) { coMensaje(`Corregido: ${d.corregir} → ${input.value.trim()}`); await coBuscar(); }
+        } else if (d.anularCorreccion) {
+            if (!confirm(`¿Anular la corrección de ${d.anularCorreccion}?`)) return;
+            await coPedir(`${CORREOS_API}/correcciones/anular`, {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ original: d.anularCorreccion })
+            });
+            coMensaje("Corrección anulada.");
+            await coBuscar();
+        } else if (d.negra || d.negraDoc) {
+            co("lnEmail").value = d.negra || "";
+            co("lnDocumento").value = d.negraDoc || "";
+            co("lnMotivo").focus();
+            co("tLista").scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }
+    } catch (error) {
+        coMensaje(error.message, true);
+    }
+}
+
+async function coArchivoCorrecciones(confirmar) {
+    const archivo = co("archivoCorrecciones").files?.[0];
+    if (!archivo) { coEstadoLocal("estadoCorrecciones", "Elige el archivo.", "error"); return; }
+    const boton = co(confirmar ? "btnGuardarCorrecciones" : "btnRevisarCorrecciones");
+    coOcupado(boton, true);
+    try {
+        const datos = new FormData();
+        datos.append("archivo", archivo);
+        if (confirmar) datos.append("confirmar", "1");
+        const r = await coPedir(`${CORREOS_API}/correcciones/archivo`, { method: "POST", body: datos });
+        const errores = r.con_error ? ` · ${coNum(r.con_error)} con error (corregido inválido o igual al original)` : "";
+        if (confirmar) {
+            coEstadoLocal("estadoCorrecciones", `${coNum(r.guardadas)} correcciones guardadas${errores}.`, "ok");
+            co("archivoCorrecciones").value = "";
+            co("btnGuardarCorrecciones").disabled = true;
+        } else {
+            coEstadoLocal("estadoCorrecciones", `${coNum(r.pares)} pares para guardar${errores}.`, "ok");
+            co("btnGuardarCorrecciones").disabled = !r.pares;
+        }
+    } catch (error) {
+        coEstadoLocal("estadoCorrecciones", error.message, "error");
+        if (confirmar) boton.disabled = false;
+    } finally {
+        boton.classList.remove("ocupado");
+        if (!confirmar) boton.disabled = false;
+    }
+}
+
+// ---------------------------------------------------------------- lista negra
+function coPintarAlcance() {
+    const alcance = co("lnAlcance").value;
+    co("campoLnBanco").hidden = alcance !== "BANCO";
+    co("campoLnCartera").hidden = alcance !== "CARTERA";
+}
+
+function coPintarListaNegra(filas) {
+    co("listaNegra").innerHTML = filas.length ? filas.map(l => `
+        <tr><td>${coEsc(l.Documento || "")}</td><td>${coEsc(l.Email || "")}</td>
+            <td>${coEsc(ALCANCE_TEXTO[l.Alcance] || l.Alcance)}${l.Alcance === "BANCO" ? ` · ${coEsc(l.Banco)}` : l.Alcance === "CARTERA" ? ` · ${coEsc(l.IdCartera)}` : ""}</td>
+            <td>${coEsc(l.Motivo || "")}</td><td>${coEsc(l.Origen)}</td><td>${coEsc(coFecha(l.Fecha))}</td>
+            <td>${l.Origen === "MANUAL" ? `<button type="button" class="co-mini" data-levantar="${Number(l.IdListaNegra)}">Levantar</button>` : ""}</td></tr>`).join("")
+        : '<tr><td colspan="7">No hay nadie en lista negra.</td></tr>';
+}
+
+async function coCargarListaNegra() {
+    try {
+        coPintarListaNegra(await coPedir(`${CORREOS_API}/lista-negra`));
+    } catch (error) {
+        co("listaNegra").innerHTML = `<tr><td colspan="7">${coEsc(error.message)}</td></tr>`;
+    }
+}
+
+async function coAgregarListaNegra() {
+    const boton = co("btnListaNegra");
+    coOcupado(boton, true);
+    try {
+        await coPedir(`${CORREOS_API}/lista-negra`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                documento: co("lnDocumento").value.trim(), email: co("lnEmail").value.trim(), alcance: co("lnAlcance").value,
+                id_entidad: co("lnEntidad").value, idcartera: co("lnCartera").value, motivo: co("lnMotivo").value.trim()
+            })
+        });
+        coEstadoLocal("estadoListaNegra", "Agregado. Sale desde la próxima base que armes.", "ok");
+        ["lnDocumento", "lnEmail", "lnMotivo"].forEach(id => { co(id).value = ""; });
+        await coCargarListaNegra();
+    } catch (error) {
+        coEstadoLocal("estadoListaNegra", error.message, "error");
+    } finally {
+        coOcupado(boton, false);
+    }
+}
+
+async function coLevantar(id) {
+    if (!confirm("¿Levantar de la lista negra? Vuelve a entrar en la próxima base.")) return;
+    try {
+        await coPedir(`${CORREOS_API}/lista-negra/${id}/levantar`, { method: "POST" });
+        coMensaje("Levantado de la lista negra.");
+        await coCargarListaNegra();
     } catch (error) {
         coMensaje(error.message, true);
     }
@@ -235,6 +433,7 @@ async function coCargarInicio() {
         `<option value="${Number(c.IdCartera)}"${String(c.IdCartera) === cartera ? " selected" : ""}>${Number(c.IdCartera)} · ${coEsc(c.Nombre)}</option>`).join("");
     coEstado.entidades = datos.entidades || [];
     coPintarEntidades();
+    coPintarSelectsListaNegra();
     coPintarCargas(datos.cargas || []);
 }
 
@@ -242,17 +441,42 @@ async function coCargarInicio() {
 // fila dice su buzón de salida (correo.Remitente lo asocia al banco).
 function coPintarEntidades() {
     const actual = co("selEntidad").value;
-    const remitente = co("selTipo").value === "DEVOLUCIONES"
+    const tipo = co("selTipo").value;
+    const remitente = tipo === "DEVOLUCIONES"
         ? `<option value=""${actual === "" ? " selected" : ""}>Según el remitente (descarga histórica)</option>` : "";
+    // Correos de la persona (Search, otra base general): valen para todos los bancos. Va al final para no elegirlo sin querer.
+    const todos = tipo === "CORREOS"
+        ? `<option value=""${actual === "" ? " selected" : ""}>Todos los bancos (Search u otra base general)</option>` : "";
     co("selEntidad").innerHTML = remitente + coEstado.entidades.map(e => {
         const carteras = (e.carteras_detalle || []).map(c => c.id).join(", ");
         return `<option value="${Number(e.id)}"${String(e.id) === actual ? " selected" : ""}>${coEsc(e.codigo)}${carteras ? ` (${coEsc(carteras)})` : ""}</option>`;
-    }).join("");
+    }).join("") + todos;
+}
+
+function coPintarSelectsListaNegra() {
+    const banco = co("lnEntidad").value, cartera = co("lnCartera").value;
+    co("lnEntidad").innerHTML = coEstado.entidades.map(e =>
+        `<option value="${Number(e.id)}"${String(e.id) === banco ? " selected" : ""}>${coEsc(e.codigo)}</option>`).join("");
+    const carteras = coEstado.entidades.flatMap(e => (e.carteras_detalle || []).map(c => ({ ...c, banco: e.codigo })))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+    co("lnCartera").innerHTML = carteras.map(c =>
+        `<option value="${Number(c.id)}"${String(c.id) === cartera ? " selected" : ""}>${Number(c.id)} · ${coEsc(c.nombre || c.banco)}</option>`).join("");
 }
 
 function coIniciar() {
     co("btnGenerar").addEventListener("click", coGenerar);
-    co("btnDescargar").addEventListener("click", coDescargar);
+    co("descargas").addEventListener("click", e => { if (e.target?.dataset?.descargar) coDescargar(e.target.dataset.descargar); });
+    co("btnCorregirInvalidos").addEventListener("click", coCorregirInvalidos);
+    co("btnBuscar").addEventListener("click", coBuscar);
+    co("txtBuscar").addEventListener("keydown", e => { if (e.key === "Enter") coBuscar(); });
+    co("resultadoBuscar").addEventListener("click", coAccionBusqueda);
+    co("btnRevisarCorrecciones").addEventListener("click", () => coArchivoCorrecciones(false));
+    co("btnGuardarCorrecciones").addEventListener("click", () => coArchivoCorrecciones(true));
+    co("archivoCorrecciones").addEventListener("change", () => { co("btnGuardarCorrecciones").disabled = true; coEstadoLocal("estadoCorrecciones", ""); });
+    co("lnAlcance").addEventListener("change", coPintarAlcance);
+    co("btnListaNegra").addEventListener("click", coAgregarListaNegra);
+    co("listaNegra").addEventListener("click", e => { const id = e.target?.dataset?.levantar; if (id) coLevantar(Number(id)); });
+    coPintarAlcance();
     co("btnRevisar").addEventListener("click", coRevisar);
     co("btnGuardar").addEventListener("click", coGuardar);
     co("selTipo").addEventListener("change", () => {
@@ -271,6 +495,7 @@ function coIniciar() {
         const id = e.target?.dataset?.anular;
         if (id) coAnular(Number(id));
     });
+    coCargarListaNegra();
     coCargarInicio().catch(error => {
         if (!(typeof SesionInvalidaError !== "undefined" && error instanceof SesionInvalidaError)) coMensaje(error.message, true);
     });

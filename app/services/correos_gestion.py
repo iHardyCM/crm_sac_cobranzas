@@ -1,0 +1,195 @@
+"""Correos de cobranza · gestión desde la pantalla (fase 1c, 14/12/2026).
+
+Pedido de Hardy: acercarse al generador de bases, con lo mínimo de pasos.
+  - Buscar un correo o un documento y ver de un vistazo sus devoluciones de Teleprom, de qué fuentes viene,
+    si tiene corrección y si está en lista negra.
+  - Corregir correos (casi siempre mal tipeados): uno a uno, varios desde la lista de inválidos de la base,
+    o por archivo (columna A el original, B el corregido). Vale para todos los bancos.
+  - Lista negra sin archivo, para los uno o dos casos que reportan: general, por banco o por cartera. Se levanta.
+"""
+from __future__ import annotations
+
+import io
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+from sqlalchemy import text
+
+from app.services.correos_service import (CorreosInvalido, PATRON_EMAIL, clave, documento_texto, email_norm,
+                                          leer_hojas, verificar_fase1c)
+
+ALCANCES = ("TODOS", "BANCO", "CARTERA")
+
+
+def _fechas(filas) -> List[Dict[str, Any]]:
+    return [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(f).items()} for f in filas]
+
+
+# ---------------------------------------------------------------- buscador
+def buscar(conn, texto: str) -> Dict[str, Any]:
+    verificar_fase1c(conn)
+    texto = (texto or "").strip()
+    if len(texto) < 3:
+        raise CorreosInvalido("Escribe un correo o un documento.")
+    if "@" in texto:
+        emails = [email_norm(texto)]
+        tipo, k = "CORREO", None
+    else:
+        k = clave(texto)
+        tipo = "DOCUMENTO"
+        emails = [str(e) for (e,) in conn.execute(text("""
+            SELECT DISTINCT c.Email FROM correo.CorreoArchivo AS c
+            INNER JOIN correo.Carga AS g ON g.IdCarga = c.IdCarga AND g.Estado = 'VIGENTE'
+            WHERE c.Clave = :k"""), {"k": k}).fetchall()]
+    # Correcciones: el correo buscado como original o como corregido
+    correcciones = {}
+    if emails:
+        for o, c, u, f in conn.execute(text("""
+                SELECT EmailOriginal, EmailCorregido, Usuario, Fecha FROM correo.Correccion
+                WHERE Activo = 1 AND (EmailOriginal IN :e OR EmailCorregido IN :e)""").bindparams(
+                    _expandir("e")), {"e": emails}).fetchall():
+            correcciones.setdefault(str(o), {"original": str(o), "corregido": str(c), "usuario": u,
+                                             "fecha": f.isoformat() if hasattr(f, "isoformat") else f})
+            correcciones.setdefault(str(c), correcciones[str(o)])
+    correos = []
+    for e in emails:
+        devol = _fechas(conn.execute(text("""
+            SELECT d.Categoria, d.Causa, ISNULL(en.Codigo, 'SIN BANCO') AS Banco, COUNT(*) AS Veces,
+                   MAX(d.FechaHora) AS Ultima
+            FROM correo.Devolucion AS d
+            INNER JOIN correo.Carga AS k ON k.IdCarga = d.IdCarga AND k.Estado = 'VIGENTE'
+            LEFT JOIN ControlCobranza.bl.Entidad AS en ON en.IdEntidad = ISNULL(d.IdEntidad, k.IdEntidad)
+            WHERE d.Email = :e
+            GROUP BY d.Categoria, d.Causa, ISNULL(en.Codigo, 'SIN BANCO')
+            ORDER BY MAX(d.FechaHora) DESC"""), {"e": e}).mappings().all())
+        fuentes = _fechas(conn.execute(text("""
+            SELECT ISNULL(g.Fuente, 'ARCHIVO') AS Fuente, COUNT(DISTINCT c.Clave) AS Documentos,
+                   MIN(c.Documento) AS UnDocumento
+            FROM correo.CorreoArchivo AS c
+            INNER JOIN correo.Carga AS g ON g.IdCarga = c.IdCarga AND g.Estado = 'VIGENTE'
+            WHERE c.Email = :e GROUP BY ISNULL(g.Fuente, 'ARCHIVO')"""), {"e": e}).mappings().all())
+        correos.append({"email": e, "devoluciones": devol, "fuentes": fuentes, "correccion": correcciones.get(e),
+                        "sintaxis_ok": bool(PATRON_EMAIL.match(e))})
+    lista = listar_lista_negra(conn, email=emails[0] if tipo == "CORREO" else None, clave_doc=k,
+                               emails=emails if tipo == "DOCUMENTO" else None)
+    return {"tipo": tipo, "texto": texto, "clave": k, "correos": correos, "lista_negra": lista}
+
+
+def _expandir(nombre: str):
+    from sqlalchemy import bindparam
+    return bindparam(nombre, expanding=True)
+
+
+# ---------------------------------------------------------------- correcciones
+def guardar_correcciones(conn, pares: List[Dict[str, Any]], usuario: str, origen: str = "MANUAL") -> Dict[str, Any]:
+    """pares: [{original, corregido}]. Guarda (o reemplaza) cada corrección válida y devuelve qué no se guardó."""
+    verificar_fase1c(conn)
+    guardadas, errores = 0, []
+    for p in pares:
+        o, c = email_norm(p.get("original")), email_norm(p.get("corregido"))
+        if not o or not c:
+            continue
+        if o == c:
+            errores.append({"original": o, "corregido": c, "motivo": "Es el mismo correo"})
+            continue
+        if not PATRON_EMAIL.match(c):
+            errores.append({"original": o, "corregido": c, "motivo": "El corregido no es un correo válido"})
+            continue
+        conn.execute(text("""
+            MERGE correo.Correccion AS t USING (SELECT :o AS EmailOriginal) AS s ON t.EmailOriginal = s.EmailOriginal
+            WHEN MATCHED THEN UPDATE SET EmailCorregido = :c, Origen = :g, Usuario = :u, Fecha = SYSDATETIME(), Activo = 1
+            WHEN NOT MATCHED THEN INSERT (EmailOriginal, EmailCorregido, Origen, Usuario) VALUES (:o, :c, :g, :u);"""),
+            {"o": o[:320], "c": c[:320], "g": origen[:10], "u": str(usuario)[:20]})
+        guardadas += 1
+    return {"guardadas": guardadas, "errores": errores}
+
+
+def anular_correccion(conn, original: str) -> bool:
+    r = conn.execute(text("UPDATE correo.Correccion SET Activo = 0 WHERE EmailOriginal = :o AND Activo = 1"),
+                     {"o": email_norm(original)})
+    return bool(r.rowcount)
+
+
+def leer_archivo_correcciones(contenido: bytes, archivo: str) -> Dict[str, Any]:
+    """Primera hoja (o el CSV): columna A el correo original, columna B el corregido. La cabecera es opcional."""
+    hojas = leer_hojas(contenido, archivo)
+    df = next(iter(hojas.values()))
+    filas = [list(df.columns)] + df.astype(object).where(pd.notna(df), None).values.tolist()
+    pares, total = [], 0
+    for fila in filas:
+        if len(fila) < 2:
+            continue
+        o, c = email_norm(fila[0]), email_norm(fila[1])
+        if "@" not in o or "@" not in c:        # cabecera o fila vacía
+            continue
+        total += 1
+        pares.append({"original": o, "corregido": c})
+    if not pares:
+        raise CorreosInvalido("No encontré pares de correos: columna A el original y columna B el corregido.")
+    pares = list({p["original"]: p for p in pares}.values())
+    malos = [p for p in pares if not PATRON_EMAIL.match(p["corregido"]) or p["original"] == p["corregido"]]
+    return {"pares": pares, "resumen": {"filas_archivo": total, "pares": len(pares), "con_error": len(malos),
+                                        "ejemplos_error": malos[:10]}}
+
+
+# ---------------------------------------------------------------- lista negra sin archivo
+def agregar_lista_negra(conn, documento: Optional[str], email: Optional[str], alcance: str,
+                        id_entidad: Optional[int], idcartera: Optional[int], motivo: Optional[str],
+                        usuario: str) -> int:
+    verificar_fase1c(conn)
+    alcance = (alcance or "").strip().upper()
+    if alcance not in ALCANCES:
+        raise CorreosInvalido("Elige el alcance: todos los bancos, un banco o una cartera.")
+    doc = documento_texto(documento) if documento else ""
+    e = email_norm(email)
+    if not doc and not e:
+        raise CorreosInvalido("Escribe el documento, el correo o los dos.")
+    if e and "@" not in e:
+        raise CorreosInvalido("El correo no es válido.")
+    if alcance == "BANCO" and not id_entidad:
+        raise CorreosInvalido("Elige el banco.")
+    if alcance == "CARTERA" and not idcartera:
+        raise CorreosInvalido("Elige la cartera.")
+    return int(conn.execute(text("""
+        INSERT INTO correo.ListaNegra (IdCarga, Documento, Clave, Email, Alcance, IdEntidad, IdCartera, Motivo, Usuario)
+        OUTPUT INSERTED.IdListaNegra
+        VALUES (NULL, :d, :k, :e, :a, :en, :c, :m, :u)"""),
+        {"d": doc[:30] or None, "k": clave(doc)[:30] if doc else None, "e": e[:320] or None, "a": alcance,
+         "en": int(id_entidad) if alcance == "BANCO" else None, "c": int(idcartera) if alcance == "CARTERA" else None,
+         "m": (motivo or "").strip()[:200] or None, "u": str(usuario)[:20]}).scalar())
+
+
+def levantar_lista_negra(conn, id_lista: int, usuario: str) -> bool:
+    r = conn.execute(text("""
+        UPDATE correo.ListaNegra SET Activo = 0, UsuarioBaja = :u, FechaBaja = SYSDATETIME()
+        WHERE IdListaNegra = :i AND Activo = 1"""), {"i": int(id_lista), "u": str(usuario)[:20]})
+    return bool(r.rowcount)
+
+
+def listar_lista_negra(conn, email: Optional[str] = None, clave_doc: Optional[str] = None,
+                       emails: Optional[List[str]] = None, limite: int = 300) -> List[Dict[str, Any]]:
+    """Entradas activas (manuales y de archivos vigentes). Con email / documento, solo las que lo tocan."""
+    filtros, params = [], {"n": max(1, min(int(limite), 1000))}
+    if email:
+        filtros.append("l.Email = :e")
+        params["e"] = email
+    if clave_doc:
+        filtros.append("l.Clave = :k")
+        params["k"] = clave_doc
+    if emails:
+        filtros.append("l.Email IN :es")
+        params["es"] = emails
+    where = f"AND ({' OR '.join(filtros)})" if filtros else ""
+    sql = text(f"""
+        SELECT TOP (:n) l.IdListaNegra, l.Documento, l.Email, ISNULL(l.Alcance, 'BANCO') AS Alcance,
+               ISNULL(en.Codigo, '') AS Banco, l.IdCartera, l.Motivo,
+               CASE WHEN l.IdCarga IS NULL THEN 'MANUAL' ELSE CONCAT('ARCHIVO · carga ', l.IdCarga) END AS Origen,
+               ISNULL(l.Usuario, k.Usuario) AS Usuario, ISNULL(l.FechaAlta, k.FechaCarga) AS Fecha
+        FROM correo.ListaNegra AS l
+        LEFT JOIN correo.Carga AS k ON k.IdCarga = l.IdCarga
+        LEFT JOIN ControlCobranza.bl.Entidad AS en ON en.IdEntidad = ISNULL(l.IdEntidad, k.IdEntidad)
+        WHERE l.Activo = 1 AND (l.IdCarga IS NULL OR k.Estado = 'VIGENTE') {where}
+        ORDER BY ISNULL(l.FechaAlta, k.FechaCarga) DESC""")
+    if emails:
+        sql = sql.bindparams(_expandir("es"))
+    return _fechas(conn.execute(sql, params).mappings().all())
