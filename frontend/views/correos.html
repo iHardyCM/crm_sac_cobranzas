@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Correos · Base de envío</title>
+    <style>html.crm-boot body{visibility:hidden}</style>
+    <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
+    <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
+    <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
+    <link rel="stylesheet" href="../css/correos.css?v=ec937af509">
+</head>
+<body>
+<main class="co-page">
+    <header class="co-cabecera">
+        <h1>Correos de cobranza</h1>
+        <p>Arma la base para Teleprom con los correos de la asignación, las bases internas y los archivos cargados, sin los rebotados, inválidos, desuscritos ni la lista negra.</p>
+    </header>
+
+    <div class="co-par">
+        <!-- 1. Base de envío -->
+        <section class="co-card" aria-labelledby="tBase">
+            <div class="co-titulo">
+                <span class="co-num" aria-hidden="true">1</span>
+                <div>
+                    <h2 id="tBase">Base de envío</h2>
+                    <p>MiBanco: documento, correo, nombre, deuda total y capital (por cliente y por operación). Interbank: variables de Teleprom con el importe óptimo (sin óptimo, el capital, marcado en Dato2).</p>
+                </div>
+            </div>
+            <div class="co-fila">
+                <label class="co-campo">Cartera <select id="selCartera"></select></label>
+            </div>
+            <h3>Quitar por condición</h3>
+            <div class="co-checks" id="chkCondicion">
+                <label class="co-check"><input type="checkbox" value="CANCELADO" checked> Cancelado</label>
+                <label class="co-check"><input type="checkbox" value="FALLECIDO" checked> Fallecido</label>
+                <label class="co-check"><input type="checkbox" value="RECLAMO" checked> Reclamo</label>
+                <label class="co-check"><input type="checkbox" value="NO TOCAR"> No tocar</label>
+            </div>
+            <h3>Quitar por promesa</h3>
+            <div class="co-checks" id="chkPdp">
+                <label class="co-check"><input type="checkbox" value="VIGENTE"> PDP vigente</label>
+                <label class="co-check"><input type="checkbox" value="PAGADA"> PDP pagada</label>
+            </div>
+            <h3>Correos y rebotes</h3>
+            <div class="co-checks">
+                <label class="co-check"><input type="checkbox" id="chkTemporales" checked> Quitar rebotes temporales (buzón lleno, soft bounce)</label>
+                <label class="co-check"><input type="checkbox" id="chkBI" checked> Usar bases internas (227)</label>
+                <label class="co-check"><input type="checkbox" id="chkArchivos" checked> Usar correos de archivos cargados</label>
+            </div>
+            <p class="co-ayuda">Lo que no se marca no sale de la base: queda en la hoja REVISAR del control (PDP, no tocar, cuentas judiciales).</p>
+            <div class="co-acciones">
+                <button id="btnGenerar" type="button">Armar base</button>
+                <span id="estadoBase" class="co-estado" role="status"></span>
+            </div>
+            <div id="resultado" hidden>
+                <div id="tiles" class="co-tiles"></div>
+                <ul id="avisos" class="co-lista co-avisos"></ul>
+                <div class="co-par" style="grid-template-columns:1fr 1fr;gap:18px">
+                    <div><h3>Quitados por motivo</h3><ul id="motivos" class="co-lista"></ul></div>
+                    <div><h3>Correos por fuente</h3><ul id="fuentes" class="co-lista"></ul></div>
+                </div>
+                <div class="co-acciones">
+                    <button id="btnDescargar" type="button">Descargar base y control (.zip)</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. Cargar archivos -->
+        <section class="co-card" aria-labelledby="tCargar">
+            <div class="co-titulo">
+                <span class="co-num" aria-hidden="true">2</span>
+                <div>
+                    <h2 id="tCargar">Cargar archivos</h2>
+                    <p>Resultados de Teleprom (Detalles, Fallido, Inválido), correos que manda el banco o Search, y lista negra. Cada archivo es de un banco.</p>
+                </div>
+            </div>
+            <div class="co-fila">
+                <label class="co-campo">Tipo
+                    <select id="selTipo">
+                        <option value="DEVOLUCIONES">Resultados de Teleprom</option>
+                        <option value="CORREOS">Correos (banco, Search, otra base)</option>
+                        <option value="LISTA_NEGRA">Lista negra</option>
+                    </select>
+                </label>
+                <label class="co-campo">Banco <select id="selEntidad"></select></label>
+            </div>
+            <div class="co-fila" style="margin-top:10px">
+                <label class="co-campo" id="campoFuente" hidden>Fuente <input id="txtFuente" type="text" placeholder="ARCHIVO BANCO, SEARCH…" maxlength="60"></label>
+                <label class="co-campo">Archivo <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
+                <label class="co-campo" id="campoHoja" hidden>Hoja <select id="selHoja"></select></label>
+            </div>
+            <div class="co-acciones">
+                <button id="btnRevisar" type="button" class="co-secundario">Revisar archivo</button>
+                <button id="btnGuardar" type="button" disabled>Guardar carga</button>
+                <span id="estadoCarga" class="co-estado" role="status"></span>
+            </div>
+            <ul id="previa" class="co-lista" hidden></ul>
+        </section>
+    </div>
+
+    <!-- 3. Cargas -->
+    <section class="co-card" aria-labelledby="tCargas">
+        <div class="co-titulo">
+            <span class="co-num" aria-hidden="true">3</span>
+            <div>
+                <h2 id="tCargas">Archivos cargados</h2>
+                <p>Una carga anulada deja de usarse al armar la base (no se borra).</p>
+            </div>
+        </div>
+        <div class="co-tabla"><table>
+            <thead><tr><th>#</th><th>Tipo</th><th>Banco</th><th>Fuente</th><th>Archivo</th><th>Hojas</th><th class="num">Filas</th><th>Usuario</th><th>Fecha</th><th></th></tr></thead>
+            <tbody id="cargas"><tr><td colspan="10">Cargando…</td></tr></tbody>
+        </table></div>
+    </section>
+
+    <div id="mensaje" class="co-avisos-flotantes" aria-live="polite"></div>
+</main>
+<script src="../js/session.js?v=887ddef4f1"></script>
+<script src="../js/app_layout.js?v=fd88ce57c0"></script>
+<script src="../js/correos.js?v=fe06895dc4"></script>
+</body>
+</html>

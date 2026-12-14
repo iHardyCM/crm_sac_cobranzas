@@ -1,0 +1,53 @@
+/* Correos de cobranza (14/12/2026) — mismo lenguaje visual que Search: tarjetas, pasos y avisos flotantes. */
+.co-page [hidden]{display:none!important}
+.co-page{
+    --co-ink:#172a43;--co-muted:#5b6d82;--co-soft:#7a8a9d;--co-line:#dfe7ef;--co-blue:#1266b5;--co-blue-soft:#eef5fd;
+    width:min(100%,var(--crm-content-max,1740px));margin:0 auto;box-sizing:border-box;
+    padding:22px var(--crm-content-pad-x,32px) 96px;display:grid;gap:18px;
+    color:var(--co-ink);font:14px/1.45 Inter,system-ui,sans-serif;
+}
+.co-page *,.co-page *::before,.co-page *::after{box-sizing:border-box}
+.co-cabecera h1{font-size:24px;line-height:1.2;margin:0 0 4px;letter-spacing:-.02em}
+.co-cabecera p{margin:0;color:var(--co-muted)}
+.co-par{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(360px,1fr);gap:18px;align-items:start}
+.co-card{background:#fff;border:1px solid var(--co-line);border-radius:14px;padding:20px 22px;box-shadow:0 8px 24px rgba(18,45,72,.05);min-width:0}
+.co-titulo{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px}
+.co-num{flex:0 0 auto;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--co-blue);color:#fff;font-size:12px;font-weight:700}
+.co-card h2{font-size:17px;margin:2px 0 3px}
+.co-card h3{font-size:12px;margin:16px 0 8px;color:#2b415c;text-transform:uppercase;letter-spacing:.04em}
+.co-card p{color:var(--co-muted);margin:0;font-size:13px}
+.co-fila{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.co-campo{display:grid;gap:5px;font-size:12px;font-weight:650;color:#40566c}
+.co-campo input,.co-campo select{border:1px solid #c5d3e1;border-radius:9px;padding:8px 10px;font:inherit;font-size:14px;color:var(--co-ink);background:#fff;min-height:38px}
+.co-campo select{min-width:240px}
+.co-campo input[type=text]{width:220px}
+.co-checks{display:flex;gap:8px 18px;flex-wrap:wrap}
+.co-check{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:#2b415c;cursor:pointer}
+.co-page button{border:1px solid var(--co-blue);border-radius:9px;background:var(--co-blue);color:#fff;padding:9px 15px;font:inherit;font-weight:650;cursor:pointer;min-height:38px;white-space:nowrap}
+.co-page button:disabled{opacity:.5;cursor:not-allowed}
+.co-page button.co-secundario{background:#fff;color:var(--co-blue)}
+.co-page button.co-mini{background:#fff;color:#9b2923;border-color:#e3c3c1;padding:3px 8px;min-height:0;font-size:12px}
+.co-page button.ocupado{position:relative;color:transparent!important}
+.co-page button.ocupado::after{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:co-giro .8s linear infinite}
+@keyframes co-giro{to{transform:rotate(360deg)}}
+.co-acciones{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
+.co-estado{font-size:13px;color:var(--co-muted)}.co-estado:empty{display:none}
+.co-estado.proceso{color:#12518f}.co-estado.ok{color:#286133}.co-estado.error{color:#9b2923;background:#fff0ef;border-radius:8px;padding:7px 10px}
+.co-ayuda{color:var(--co-soft);font-size:12px;margin-top:8px!important}
+.co-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0 6px}
+.co-tile{border:1px solid #e1e9f1;border-radius:12px;padding:10px 12px;display:grid;gap:2px}
+.co-tile span{color:var(--co-muted);font-size:12px}.co-tile b{font-size:20px}
+.co-tile.alerta{background:#fff6e6;border-color:#f0c97a}
+.co-lista{margin:6px 0 0;padding:0;list-style:none;display:grid;gap:4px;font-size:13px}
+.co-lista li{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed #e5ecf2;padding:3px 0}
+.co-avisos li{color:#9b2923}
+.co-tabla{overflow:auto}.co-page table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.co-page th,.co-page td{border-bottom:1px solid #e5ecf2;padding:7px 9px;white-space:nowrap}.co-page th{color:#51647a;font-size:12px;font-weight:650}
+.co-page .num{text-align:right}.co-anulada td{color:#9aa8b6;text-decoration:line-through}.co-anulada td:last-child{text-decoration:none}
+.co-chip{display:inline-block;border-radius:20px;padding:2px 9px;font-size:11px;font-weight:700;background:var(--co-blue-soft);color:#12518f}
+.co-avisos-flotantes{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:1000;display:grid;gap:8px;width:min(560px,calc(100vw - 32px));pointer-events:none}
+.co-aviso{pointer-events:auto;display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:#12345a;color:#fff;font-size:13.5px;box-shadow:0 14px 34px rgba(8,28,52,.28)}
+.co-aviso span{flex:1}.co-aviso.error{background:#9b2923}
+.co-page .co-aviso button{background:none;border:0;color:inherit;padding:0 2px;min-height:0;font-size:18px;line-height:1}
+@media(max-width:1200px){.co-par{grid-template-columns:1fr}}
+@media(max-width:600px){.co-page{padding:14px 12px 80px}.co-card{padding:15px}.co-campo select{min-width:0;width:100%}}

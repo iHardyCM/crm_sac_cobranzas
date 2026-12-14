@@ -26,6 +26,11 @@
             title: "Respuestas SMS",
             subtitle: "Respuestas recibidas y gestión posterior del cliente"
         },
+        "correos.html": {
+            key: "correos",
+            title: "Correos",
+            subtitle: "Base de envío para Teleprom: fuentes, rebotes, desuscritos y lista negra"
+        },
         "search.html": {
             key: "search",
             title: "Search",
@@ -180,6 +185,7 @@
             items: [
                 { key: "generador_bases", label: "Generador de bases", href: "score_telefonico.html", icon: iconMegaphone() },
                 { key: "respuestas_mowa", label: "Respuestas SMS", href: "respuestas_mowa.html", icon: iconMegaphone() },
+                { key: "correos", label: "Correos", href: "correos.html", icon: iconMegaphone() },
                 { key: "telefonos", label: "Validación de Teléfonos", href: "telefonos.html", icon: iconPhone() },
                 { key: "zonas", label: "Zonas restringidas", href: "zonas.html", icon: iconMapa() }
             ]
@@ -572,7 +578,7 @@
     // Color del icono por area (igual criterio que las areas del Home). Sin entrada = azul.
     const TONO_NAV = {
         ia_feedback: "calidad", susurro_ia: "calidad", consumo_ia_admin: "calidad",
-        documentos: "datos", generador_bases: "datos", zonas: "datos", segmentos: "datos", search: "datos", importacion: "datos", pagos: "datos", canales: "datos",
+        documentos: "datos", generador_bases: "datos", zonas: "datos", segmentos: "datos", search: "datos", correos: "datos", importacion: "datos", pagos: "datos", canales: "datos",
         supervisores_admin: "admin", metas_agentes_admin: "admin", accesos_admin: "admin",
         pautas_evaluacion_admin: "admin", admin: "admin"
     };
