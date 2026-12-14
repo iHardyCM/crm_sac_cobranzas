@@ -394,29 +394,34 @@ def _lector(nombre: str) -> Callable:
 
 
 # Campaña del marcador por cartera. "fuente": lee la asignación; "factor_capital": factor sobre el capital de la base.
+# Es también la campaña del filtro «Rango de campaña» del generador (rango_campania_service, 14/12/2026): una sola
+# regla por cartera. "regla" describe el cálculo en el catálogo del generador (score.CampoCartera.Columna).
 CAMPANIA_MARCADOR: Dict[int, Dict[str, Any]] = {
-    112: {"fuente": montos_mibanco},                 # campaña SISCOB (la principal en MiBanco)
-    117: {"fuente": _lector("INTERBANK")},
-    124: {"fuente": _lector("CASTIGO_IND")},
-    144: {"fuente": _lector("CASTIGO_GRUPAL")},
-    132: {"fuente": _lector("SIP")},
-    137: {"fuente": _lector("IBK_PROPIA")},
-    126: {"factor_capital": Decimal("1")},           # vigentes: solo capital
-    128: {"factor_capital": Decimal("1")},
-    133: {"factor_capital": Decimal("1")},
-    148: {"factor_capital": Decimal("0.5")},         # propia SIP: 50 % del capital
+    112: {"fuente": montos_mibanco,                  # campaña SISCOB (la principal en MiBanco)
+          "regla": "CEILING(SAL_PRE × (1.20 − descuento)) · ACT_MIBANCO_CASTIGO"},
+    117: {"fuente": _lector("INTERBANK"),
+          "regla": "cancelación máximo → óptimo → capital · Actualizacion_Interbank"},
+    124: {"fuente": _lector("CASTIGO_IND"),
+          "regla": "(1 - Porcent_Camp) × SdoCap · COMPARTAMOS_CASTIGO"},
+    144: {"fuente": _lector("CASTIGO_GRUPAL"),
+          "regla": "(1 - Porcent_Camp) × SdoCap · COMPARTAMOS_GRUPAL_CASTIGO"},
+    132: {"fuente": _lector("SIP"),
+          "regla": "LTD_PLUS → LTD_ESPECIAL_FERIA → LTD · actualizacionfoh"},
+    137: {"fuente": _lector("IBK_PROPIA"),
+          "regla": "IMPORTE_CANCELACION → capital · CARTERA_IBK_PROPIA"},
+    126: {"factor_capital": Decimal("1"), "regla": "capital del score"},     # vigentes: solo capital
+    128: {"factor_capital": Decimal("1"), "regla": "capital del score"},
+    133: {"factor_capital": Decimal("1"), "regla": "capital del score"},
+    148: {"factor_capital": Decimal("0.5"), "regla": "50 % del capital del score"},   # propia SIP
 }
 
 
-def rango_soles(monto: Optional[Decimal]) -> Optional[str]:
-    """Escala estándar de RANGO_CAPITAL (la misma del filtro de capital), aplicada a la campaña."""
-    if monto is None:
-        return None
-    from app.services.generador_bases_reglas import TRAMOS_RANGO
-    for etiqueta, tope in TRAMOS_RANGO["CAPITAL"]:
-        if tope is None or monto < Decimal(str(tope)):
-            return etiqueta
-    return None
+def rango_campania(monto: Optional[Decimal]) -> Optional[str]:
+    """Tramo de la campaña con la escala del filtro «Rango de campaña» (dashboard de Analytics + 20 mil a más,
+    Hardy 14/12/2026). Antes usaba la escala de capital: el Excel y el filtro mostraban tramos distintos.
+    Sin campaña (vacía o no positiva): vacío."""
+    from app.services.rango_campania_service import etiqueta
+    return etiqueta(monto)
 
 
 def usa_formato_marcador(canal: Any) -> bool:
@@ -438,7 +443,7 @@ def armar_filas_marcador(filas_base: List[Dict[str, Any]], montos_por_cartera: D
             campania = ((montos_por_cartera.get(idc) or {}).get(clave_documento(dni)) or {}).get("campania")
         telefono = str(f.get("Telefono") if f.get("Telefono") is not None else "").strip() or None
         salida.append([dni or None, f.get("IdCliente"), telefono, _numero(capital), _numero(campania),
-                       rango_soles(campania), f.get("Score"), f.get("Tramo")])
+                       rango_campania(campania), f.get("Score"), f.get("Tramo")])
     return salida
 
 

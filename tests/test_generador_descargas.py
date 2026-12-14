@@ -223,8 +223,8 @@ def test_filas_marcador_capital_campania_por_cartera():
          "Score": 50, "Tramo": "D", "Capital": None},
     ]
     filas = d.armar_filas_marcador(base, {117: {"8139483": {"campania": Decimal("180")}}, 124: {}})
-    assert filas[0] == ["08139483", 7, "950752807", 300.0, 180.0, "0 – 499.99", 84, "A"]
-    assert filas[1][3:6] == [1000.0, 500.0, "500 – 999.99"]   # 148: 50 % del capital
+    assert filas[0] == ["08139483", 7, "950752807", 300.0, 180.0, "1. [0 - 199.99]", 84, "A"]
+    assert filas[1][3:6] == [1000.0, 500.0, "3. [500 - 999.99]"]   # 148: 50 % del capital
     assert filas[2][3:6] == [400.0, None, None]               # 124 sin fila en la asignación → vacía
     assert filas[3][3:6] == [None, None, None]                # sin capital ni asignación: vacíos, nunca 0
     libro = load_workbook(io.BytesIO(d.libro_marcador(filas)))
@@ -258,11 +258,13 @@ def test_campania_castigo_sip_e_ibk_propia():
     assert d.campania_cuenta_ibk_propia({"IMPORTE_CANCELACION": None, "CAPITAL": 900})["fuente"] == "CAPITAL"
 
 
-def test_rango_campania_usa_la_escala_de_capital():
-    assert d.rango_soles(Decimal("499.99")) == "0 – 499.99"
-    assert d.rango_soles(Decimal("500")) == "500 – 999.99"
-    assert d.rango_soles(Decimal("25000")) == "20,000+"
-    assert d.rango_soles(None) is None
+def test_rango_campania_usa_la_escala_del_filtro():
+    # Desde el 14/12/2026 el Excel usa la misma escala que el filtro «Rango de campaña» del generador
+    assert d.rango_campania(Decimal("199.99")) == "1. [0 - 199.99]"
+    assert d.rango_campania(Decimal("500")) == "3. [500 - 999.99]"
+    assert d.rango_campania(Decimal("15000")) == "9. [10000 - 19999.99]"
+    assert d.rango_campania(Decimal("25000")) == "10. [20000 - +["
+    assert d.rango_campania(None) is None
 
 
 def test_fuente_que_falla_deja_la_campania_vacia(monkeypatch):
@@ -295,7 +297,7 @@ def test_alternos_sms_e_ivr_con_contacto():
          "Score": 90, "Tramo": "A", "Capital": None, "MgContacto": None, "FechaUltimoCef": None},
     ]
     sms = d.armar_filas_alternas(base, {}, "SMS")
-    assert sms[0] == [933957817, None, "44866642", 1200.0, 1200.0, "1,000 – 2,499.99", "NOC", datetime(2026, 10, 3).date()]
+    assert sms[0] == [933957817, None, "44866642", 1200.0, 1200.0, "4. [1000 - 1499.99]", "NOC", datetime(2026, 10, 3).date()]
     assert sms[1] == [998286499, None, "76060447", None, None, None, None, None]
     ivr = d.armar_filas_alternas(base, {}, "IVR")
     assert ivr[0][:2] == ["44866642", "933957817"] and ivr[0][2:] == sms[0][3:]

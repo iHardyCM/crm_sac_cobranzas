@@ -1,5 +1,7 @@
 /* =====================================================================================
    Generador de bases · RANGO CAMPAÑA para Compartamos castigo (124 individual, 144 grupal)   (10/12/2026)
+   *** RETIRADO el 14/12/2026: no volver a ejecutar. El rango de campaña de todas las carteras lo calcula el CRM
+       (app/services/rango_campania_service.py) con la escala nueva; ver rango_campania_todas_20261214.sql. ***
    Base: CobAuto. Se puede volver a ejecutar completo (instala o actualiza el procedimiento).
 
    Regla de negocio (Hardy, 10/12/2026)

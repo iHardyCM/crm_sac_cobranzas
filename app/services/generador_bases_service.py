@@ -21,6 +21,7 @@ from sqlalchemy import text
 from app.core.db_siscob import engine_siscob
 from app.services import generador_bases_reglas as reglas
 from app.services import generador_descargas as descargas
+from app.services import rango_campania_service as rango_campania
 from app.services.generador_bases_reglas import CampoMeta, RecetaInvalida
 
 logger = logging.getLogger(__name__)
@@ -589,7 +590,31 @@ def _actualizar_una(idcartera: int, usuario_dni: str) -> Dict[str, Any]:
     if ultimo.get("Resultado") != "OCUPADA":
         _despues_de_armar(idcartera)
         _invalidar_condiciones_del_dia(idcartera)
+        aviso = _rango_campania(idcartera, usuario_dni)
+        if aviso:
+            ultimo["Aviso"] = " · ".join(a for a in (ultimo.get("Aviso"), aviso) if a)
     return ultimo
+
+
+def _rango_campania(idcartera: int, usuario_dni: str) -> Optional[str]:
+    """Filtro «Rango de campaña» (14/12/2026): se recalcula con el universo recién armado.
+
+    Si falla, la actualización no se revierte: el rango vigente se mantiene, queda en el log, se avisa en
+    pantalla y el programador del servidor lo vuelve a intentar.
+    """
+    if int(idcartera) not in rango_campania.CARTERAS:
+        return None
+    try:
+        resumen = rango_campania.recalcular(idcartera, usuario_dni, engine=engine_siscob)
+        if resumen.get("omitida"):
+            return "El rango de campaña se está calculando en otra corrida."
+        return None
+    except rango_campania.RangoNoDisponible as exc:
+        logger.warning("Generador cartera=%s: rango de campaña no actualizado: %s", idcartera, exc)
+        return f"Rango de campaña no actualizado: {exc}"
+    except Exception:
+        logger.exception("Generador cartera=%s: no se pudo calcular el rango de campaña", idcartera)
+        return "Rango de campaña no actualizado: error al leer la asignación (ver log)."
 
 
 def _invalidar_condiciones_del_dia(idcartera: int) -> None:

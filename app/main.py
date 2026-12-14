@@ -36,6 +36,7 @@ from app.api.routes_telefonos import router as telefonos_router
 from app.api.routes_respuestas_mowa import router as respuestas_mowa_router
 from app.api.routes_search import router as search_router
 from app.services import respuestas_sms_programador
+from app.services import rango_campania_programador
 
 def configurar_logging():
     """Escribe el log de la aplicacion en logs/app.log.
@@ -126,11 +127,14 @@ app.include_router(alertas_router, prefix="/alertas", tags=["Alertas"])
 def iniciar_carga_automatica_sms():
     # Solo corre donde el .env tiene SMS_CARGA_AUTOMATICA=1 (servidor de producción).
     respuestas_sms_programador.iniciar()
+    # Rango de campaña tras la actualización programada: solo con RANGO_CAMPANA_AUTOMATICO=1 (14/12/2026)
+    rango_campania_programador.iniciar()
 
 
 @app.on_event("shutdown")
 def detener_carga_automatica_sms():
     respuestas_sms_programador.detener()
+    rango_campania_programador.detener()
 
 
 @app.get("/")
