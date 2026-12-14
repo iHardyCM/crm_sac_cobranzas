@@ -464,8 +464,12 @@ async function seBuscarBI() {
         const r = await sePedir(`${BI_API}/telefonos`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idcartera }) });
         const todo = r.Opciones?.TODO || {};
+        // Teléfonos válidos encontrados = los que ya están en SISCOB + los nuevos (opción Todo).
+        const nuevos = Number(todo.telefonos || 0);
+        const validos = Number(todo.ya_en_siscob || 0) + nuevos;
         se("biResumen").textContent = `${seNum(r.DniBuscados)} clientes activos · ${seNum(r.DniConTelefonoBI)} con teléfono en `
-            + `bases internas · ${seNum(todo.ya_en_siscob)} teléfonos ya estaban en SISCOB y no se repiten`;
+            + `bases internas · ${seNum(validos)} teléfonos encontrados: ${seNum(todo.ya_en_siscob)} ya están en SISCOB y `
+            + (nuevos ? `${seNum(nuevos)} son nuevos para cargar` : "no hay ninguno nuevo para cargar");
         se("biOpciones").innerHTML = OPCIONES_BI.map(([clave, titulo, opcion, meses]) => {
             const o = r.Opciones?.[clave] || {};
             return `<button type="button" class="se-opcion" data-bi-token="${seEsc(r.Token)}" data-opcion="${opcion}" data-meses="${meses}">

@@ -172,7 +172,7 @@ async function probar() {
     const busquedaBI = llamadas.find(l => l.url.endsWith("/bi/telefonos"));
     assert.deepEqual(JSON.parse(busquedaBI.opciones.body), { idcartera: 133 });
     assert.equal(e("biResultado").hidden, false);
-    assert.match(e("biResumen").textContent, /30[,.]000 teléfonos ya estaban en SISCOB/);
+    assert.match(e("biResumen").textContent, /120[,.]000 teléfonos encontrados: 30[,.]000 ya están en SISCOB y 90[,.]000 son nuevos para cargar/);
     assert.match(e("biOpciones").innerHTML, />Todo<[\s\S]*Últimos 24 meses[\s\S]*Últimos 36 meses[\s\S]*Más de 36 meses/);
     const botonBI = { dataset: { biToken: "b".repeat(24), opcion: "TODO", meses: "36" }, disabled: false };
     await e("biOpciones").eventos.click[0]({ target: { closest: () => botonBI } });
