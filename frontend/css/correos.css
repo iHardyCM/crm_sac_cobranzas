@@ -79,5 +79,17 @@
 .co-archivo-boton{flex:0 0 auto;border:1px solid var(--co-blue);color:var(--co-blue);background:#fff;border-radius:8px;padding:5px 12px;font-size:13px;font-weight:650}
 .co-archivo.con-archivo{border-style:solid;border-color:#8cc79a;background:#f2fbf3}
 .co-archivo.con-archivo .co-archivo-icono{color:#286133;border-color:#bfe0c6}
+.co-tabla-inv td{white-space:normal;vertical-align:middle}.co-tabla-inv td small{display:block;color:var(--co-muted);font-size:11.5px}
+.co-tabla-inv{table-layout:fixed;width:100%}
+.co-tabla-inv th:nth-child(1){width:25%}.co-tabla-inv th:nth-child(2){width:29%}.co-tabla-inv th:nth-child(3){width:140px}
+.co-tabla-inv td{overflow-wrap:anywhere}
+.co-tabla-inv select{width:100%}
+.co-tabla-inv select{border:1px solid #c5d3e1;border-radius:8px;padding:4px 6px;font:inherit;font-size:13px;min-height:32px;background:#fff}
+.co-page .co-tabla-inv td input.co-corregir{width:100%;min-width:0}
+.co-page .co-tabla-inv td input.co-corregir:disabled{background:#f3f5f8;border-color:#e1e7ee}
+.co-tabla-inv tr.accion-DESCARTAR td{color:#9aa8b6}.co-tabla-inv tr.accion-VALIDO td:nth-child(2){color:#286133}
+.co-leyenda{margin:6px 0 0;padding:0;list-style:none;display:flex;gap:4px 18px;flex-wrap:wrap;font-size:12px;color:var(--co-muted)}
+.co-leyenda b{color:var(--co-ink);margin-right:4px}
+.co-masivas{margin-top:8px;font-size:12.5px;color:var(--co-muted);gap:4px 16px}.co-masivas .co-link{font-size:12.5px}
 @media(max-width:1200px){.co-par{grid-template-columns:1fr}}
 @media(max-width:600px){.co-page{padding:14px 12px 80px}.co-card{padding:15px}.co-campo select{min-width:0;width:100%}}

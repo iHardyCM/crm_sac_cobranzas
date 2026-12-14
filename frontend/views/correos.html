@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/correos.css?v=40211c7f65">
+    <link rel="stylesheet" href="../css/correos.css?v=f960a87f9d">
 </head>
 <body>
 <main class="co-page">
@@ -63,9 +63,19 @@
                 <div class="co-acciones" id="descargas"></div>
                 <div id="bloqueInvalidos" hidden>
                     <h3>Inválidos de esta cartera</h3>
-                    <p class="co-ayuda">Correos de clientes de la cartera que salieron por inválidos o mal escritos. Escribe el correcto (si hay sugerencia ya viene puesta), guarda y la base se vuelve a armar. La corrección queda para todos los bancos.</p>
-                    <div class="co-tabla co-tabla-alta"><table>
-                        <thead><tr><th>Documento</th><th>Nombre</th><th>Correo</th><th>Motivo</th><th>Correcto</th></tr></thead>
+                    <p class="co-ayuda">Elige qué hacer con cada correo y guarda; la base se vuelve a armar. Vale para todos los bancos y para las próximas bases. Los que dejes en «Pendiente» siguen fuera y vuelven a salir aquí.</p>
+                    <ul class="co-leyenda">
+                        <li><b>Corregir</b> escribe el correo bueno (si hay sugerencia ya viene puesta).</li>
+                        <li><b>Está bien, usarlo</b> Teleprom lo marcó inválido pero el correo es correcto.</li>
+                        <li><b>Descartar</b> no se puede corregir (..@hotmail.com): no vuelve a aparecer.</li>
+                    </ul>
+                    <div class="co-acciones co-masivas">
+                        <span>Marcar los pendientes:</span>
+                        <button type="button" class="co-link" data-masivo="CORREGIR">Corregir los que tienen sugerencia</button>
+                        <button type="button" class="co-link" data-masivo="DESCARTAR">Descartar los de sintaxis inválida sin sugerencia</button>
+                    </div>
+                    <div class="co-tabla co-tabla-alta"><table class="co-tabla-inv">
+                        <thead><tr><th>Cliente</th><th>Correo</th><th>Qué hacer</th><th>Correo correcto</th></tr></thead>
                         <tbody id="invalidos"></tbody>
                     </table></div>
                     <div class="co-acciones">
@@ -231,6 +241,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=f2b02ed8ca"></script>
+<script src="../js/correos.js?v=89eff819b3"></script>
 </body>
 </html>

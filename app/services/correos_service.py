@@ -22,6 +22,7 @@ import hashlib
 import io
 import logging
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -41,7 +42,8 @@ class CorreosInvalido(ValueError):
 
 
 # ---------------------------------------------------------------- normalización
-PATRON_EMAIL = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9\-]+(\.[a-z0-9\-]+)*\.[a-z]{2,}$")
+# Usuario sin punto al inicio, al final ni dos seguidos (..@hotmail.com no es un correo)
+PATRON_EMAIL = re.compile(r"^[a-z0-9_%+\-]+(\.[a-z0-9_%+\-]+)*@[a-z0-9\-]+(\.[a-z0-9\-]+)*\.[a-z]{2,}$")
 DOMINIOS_TEMPORALES = {"gufum.com", "cloud-mail.top", "kobrandly.com", "plancetose.com", "privacy-mail.top",
                        "blondemorkin.com", "waterisgone.com", "yeah.net"}
 DOMINIOS_MAL_ESCRITOS = {
@@ -49,6 +51,10 @@ DOMINIOS_MAL_ESCRITOS = {
     "gmail.co": "gmail.com", "gmail.con": "gmail.com", "gmaill.com": "gmail.com", "hotmal.com": "hotmail.com",
     "hotmial.com": "hotmail.com", "hotmail.con": "hotmail.com", "hotmai.com": "hotmail.com",
     "hormail.com": "hotmail.com", "outlok.com": "outlook.com",
+    "gmail.comp": "gmail.com", "gmail.cm": "gmail.com", "gmail.om": "gmail.com", "gmail.coml": "gmail.com",
+    "gmal.com": "gmail.com", "gmil.com": "gmail.com", "gmali.com": "gmail.com", "hotmail.comp": "hotmail.com",
+    "hotmail.cm": "hotmail.com", "hotmail.om": "hotmail.com", "hotmil.com": "hotmail.com", "outlook.con": "outlook.com",
+    "outlook.cm": "outlook.com", "yahoo.con": "yahoo.com", "yahoo.cm": "yahoo.com",
 }
 VACIOS = {"", "NAN", "NONE", "NULL", "NAT", "<NA>"}
 
@@ -597,21 +603,29 @@ class Opciones:
 
 # ---------------------------------------------------------------- armado (sin base de datos)
 def sugerencia(email: str) -> str:
-    """Corrección propuesta para un dominio mal escrito (gmial.com → gmail.com); vacío si no hay."""
+    """Corrección propuesta, solo si queda un correo válido y distinto: quita tildes y espacios, cambia comas por
+    puntos y arregla dominios mal escritos conocidos (gmial.com, gmail.comp → gmail.com). Vacío si no hay."""
     if "@" not in email:
         return ""
-    usuario, dominio = email.rsplit("@", 1)
-    return f"{usuario}@{DOMINIOS_MAL_ESCRITOS[dominio]}" if dominio in DOMINIOS_MAL_ESCRITOS else ""
+    t = unicodedata.normalize("NFKD", email)
+    t = "".join(ch for ch in t if not unicodedata.combining(ch)).replace(" ", "").replace(",", ".").strip(".")
+    usuario, dominio = t.rsplit("@", 1)
+    usuario, dominio = re.sub(r"\.{2,}", ".", usuario).strip("."), re.sub(r"\.{2,}", ".", dominio).strip(".")
+    dominio = DOMINIOS_MAL_ESCRITOS.get(dominio, dominio)
+    propuesto = f"{usuario}@{dominio}"
+    return propuesto if propuesto != email and usuario and PATRON_EMAIL.match(propuesto) else ""
 
 
 def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.DataFrame,
           supresion: Dict[str, str], lista_negra: Tuple[set, set], opciones: Opciones,
-          revisar_moneda: bool = False, correcciones: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+          revisar_moneda: bool = False, correcciones: Optional[Dict[str, str]] = None,
+          descartados: Optional[set] = None) -> Dict[str, Any]:
     """cuentas: COLUMNAS_CUENTA. estado: {clave: {CONDICION, ESTADO_PDP, ESTADO_SEGUIMIENTO}}.
     correos: [CLAVE, EMAIL, FUENTE] (otras fuentes; los de la asignación salen de cuentas.EMAILS).
     supresion: {email: motivo}. lista_negra: (claves, emails) que aplican a la cartera.
     correcciones: {correo original: corregido}; el corregido reemplaza al original antes de revisar devoluciones."""
     correcciones = correcciones or {}
+    descartados = descartados or set()   # correos que Hardy marcó como imposibles de corregir (fase 1d)
     cuentas = cuentas.copy()
     cuentas["VALIDA"] = cuentas.EXCLUIDA.isna()
     validas = cuentas[cuentas.VALIDA]
@@ -668,6 +682,8 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
                 motivo = f"PDP {c.ESTADO_PDP}"
             elif k in claves_ln or e in emails_ln:
                 motivo = "LISTA NEGRA"
+            elif e in descartados:
+                motivo = "DESCARTADO: no se puede corregir"
             elif e in supresion:
                 motivo = "DEVOLUCIÓN: " + supresion[e]
             elif not PATRON_EMAIL.match(e):
@@ -703,8 +719,14 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     clientes_fin = ok.drop_duplicates("CLAVE")
     # Inválidos de esta base para corregir en pantalla: devueltos como inválidos, con sintaxis mala o con un dominio
     # mal escrito conocido. Se excluyen los de clientes que salen por otra regla (condición, tipo de cartera…).
-    malos = quitados[quitados.MOTIVO.str.contains("INVALIDO|SINTAXIS", regex=True)
-                     | quitados.EMAIL.map(lambda e: bool(sugerencia(e)))].copy()
+    con_arreglo = quitados.EMAIL.map(lambda e: bool(sugerencia(e))).astype(bool)
+    marca = (quitados.MOTIVO.str.contains("INVALIDO|SINTAXIS", regex=True).astype(bool) | con_arreglo) \
+        & ~quitados.MOTIVO.str.startswith("DESCARTADO").astype(bool)
+    malos = quitados.loc[marca].copy()
+    # También los que entran a la base con un error que tiene arreglo (gmail.comp, tildes): mejor corregirlos
+    en_base = ok.loc[ok.EMAIL.map(lambda e: bool(sugerencia(e))).astype(bool)].drop_duplicates(["CLAVE", "EMAIL"])
+    en_base = en_base.assign(MOTIVO="EN LA BASE: parece mal escrito")[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO"]]
+    malos = pd.concat([malos[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO"]], en_base], ignore_index=True)
     malos["SUGERENCIA"] = malos.EMAIL.map(sugerencia)
     invalidos = malos.drop_duplicates("EMAIL")[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"]]
     resumen = {
@@ -772,8 +794,12 @@ def leer_supresion(conn, id_entidad: int, quitar_temporales: bool) -> Dict[str, 
     filas = conn.execute(text(f"""
         SELECT d.Email, ISNULL(d.Causa, d.Categoria) AS Motivo
         FROM correo.Devolucion AS d INNER JOIN correo.Carga AS k ON k.IdCarga = d.IdCarga AND k.Estado = 'VIGENTE'
-        WHERE d.Categoria IN ({lista})
-           OR (d.Categoria IN ('DESUSCRITO', 'SPAM') AND ISNULL(d.IdEntidad, k.IdEntidad) = :e)"""),
+        WHERE (d.Categoria IN ({lista})
+               OR (d.Categoria IN ('DESUSCRITO', 'SPAM') AND ISNULL(d.IdEntidad, k.IdEntidad) = :e))
+          -- «Está bien, usarlo» (fase 1d): las devoluciones «inválido» hasta la fecha de la marca no cuentan
+          AND NOT EXISTS (SELECT 1 FROM correo.Correccion AS v
+                          WHERE v.Activo = 1 AND v.Tipo = 'VALIDO' AND v.EmailOriginal = d.Email
+                            AND d.Categoria = 'INVALIDO' AND ISNULL(d.FechaHora, '19000101') <= v.Fecha)"""),
         {"e": int(id_entidad)}).fetchall()
     motivos: Dict[str, set] = {}
     for email, motivo in filas:
@@ -791,12 +817,15 @@ SQL_LISTA_NEGRA = """
 
 
 FALTA_FASE1C = "Falta ejecutar tools/sql/correos_fase1c_gestion_20261214.sql en CobAuto."
+FALTA_FASE1D = "Falta ejecutar tools/sql/correos_fase1d_acciones_20261214.sql en CobAuto."
 
 
 def verificar_fase1c(conn) -> None:
     if (conn.execute(text("SELECT COL_LENGTH('correo.ListaNegra', 'Alcance')")).scalar() is None
             or conn.execute(text("SELECT OBJECT_ID('correo.Correccion')")).scalar() is None):
         raise CorreosInvalido(FALTA_FASE1C)
+    if conn.execute(text("SELECT COL_LENGTH('correo.Correccion', 'Tipo')")).scalar() is None:
+        raise CorreosInvalido(FALTA_FASE1D)
 
 
 def leer_lista_negra(conn, id_entidad: int, idcartera: int) -> Tuple[set, set]:
@@ -808,7 +837,12 @@ def leer_lista_negra(conn, id_entidad: int, idcartera: int) -> Tuple[set, set]:
 
 def leer_correcciones(conn) -> Dict[str, str]:
     return {str(o): str(c) for o, c in conn.execute(text(
-        "SELECT EmailOriginal, EmailCorregido FROM correo.Correccion WHERE Activo = 1")).fetchall()}
+        "SELECT EmailOriginal, EmailCorregido FROM correo.Correccion WHERE Activo = 1 AND Tipo = 'CORREGIR'")).fetchall()}
+
+
+def leer_descartados(conn) -> set:
+    return {str(o) for (o,) in conn.execute(text(
+        "SELECT EmailOriginal FROM correo.Correccion WHERE Activo = 1 AND Tipo = 'DESCARTAR'")).fetchall()}
 
 
 def leer_correos_archivos(conn, id_entidad: int) -> pd.DataFrame:
@@ -863,10 +897,12 @@ def generar(conn, idcartera: int, opciones: Opciones, bi_engine=None) -> Dict[st
         except Exception as exc:  # noqa: BLE001  la base sale igual, sin bases internas, y se avisa
             logger.warning("Correos cartera=%s: bases internas no disponibles: %s", idcartera, exc)
             avisos.append(f"Bases internas no disponibles: {exc}. La base sale sin esos correos.")
+    verificar_fase1c(conn)
     resultado = armar(cuentas, leer_estado(conn, cartera.idcartera), pd.concat(otras, ignore_index=True),
                       leer_supresion(conn, id_entidad, opciones.quitar_temporales),
                       leer_lista_negra(conn, id_entidad, cartera.idcartera), opciones,
-                      revisar_moneda=cartera.revisar_moneda, correcciones=leer_correcciones(conn))
+                      revisar_moneda=cartera.revisar_moneda, correcciones=leer_correcciones(conn),
+                      descartados=leer_descartados(conn))
     resultado["resumen"]["avisos"] = avisos
     resultado["resumen"]["idcartera"] = cartera.idcartera
     resultado["cartera"] = cartera

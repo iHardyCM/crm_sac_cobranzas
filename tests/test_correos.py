@@ -328,3 +328,22 @@ def test_correccion_reemplaza_al_original_y_lista_de_invalidos():
     assert base.loc["juan@gmail.com", "CORREGIDO_DE"] == "juan@gmial.com"
     assert base.loc["j@x.com", "CORREGIDO_DE"] == "rebote@x.com" and "ASIGNACION" in base.loc["j@x.com", "FUENTE"]
     assert set(r["invalidos"].EMAIL) == {"malo@x"} and r["resumen"]["corregidos"] == 2
+
+
+def test_descartados_no_vuelven_a_invalidos_y_mal_escritos_en_base():
+    cuentas = cs.cuentas_interbank(_ibk().iloc[:2])
+    otras = _otras(("10001351", "..@hotmail.com", "SEARCH"), ("10001351", "pepe@gmail.comp", "SEARCH"))
+    r = cs.armar(cuentas, {}, otras, {"..@hotmail.com": "INVALIDO"}, (set(), set()), cs.Opciones())
+    inv = r["invalidos"].set_index("EMAIL")
+    assert set(inv.index) == {"..@hotmail.com", "pepe@gmail.comp"}
+    assert inv.loc["pepe@gmail.comp", "MOTIVO"].startswith("EN LA BASE") and inv.loc["pepe@gmail.comp", "SUGERENCIA"] == "pepe@gmail.com"
+    r = cs.armar(cuentas, {}, otras, {"..@hotmail.com": "INVALIDO"}, (set(), set()), cs.Opciones(),
+                 descartados={"..@hotmail.com"})
+    assert "..@hotmail.com" not in set(r["invalidos"].EMAIL)
+    assert r["quitados"].set_index("EMAIL").loc["..@hotmail.com", "MOTIVO"].startswith("DESCARTADO")
+
+
+def test_sugerencias():
+    assert cs.sugerencia("olgaccahuanacutipá@gmail.cm") == "olgaccahuanacutipa@gmail.com"
+    assert cs.sugerencia("espinozapablo009@gmail.comp") == "espinozapablo009@gmail.com"
+    assert cs.sugerencia("..@hotmail.com") == "" and cs.sugerencia("azarate@prolimpsac.com") == ""

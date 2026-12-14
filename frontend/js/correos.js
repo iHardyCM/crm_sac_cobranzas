@@ -163,12 +163,49 @@ function coPintarDescargas() {
         `<button type="button" class="${a.tipo === "control" ? "co-secundario" : ""}" data-descargar="${coEsc(a.tipo)}" title="${coEsc(a.nombre)}">${coEsc(ARCHIVO_TEXTO[a.tipo] || a.tipo)}</button>`).join("");
 }
 
+const ACCION_TEXTO = { "": "Pendiente", CORREGIR: "Corregir", VALIDO: "Está bien, usarlo", DESCARTAR: "Descartar" };
+
 function coPintarInvalidos(invalidos, total) {
     co("bloqueInvalidos").hidden = !invalidos.length;
     coEstadoLocal("estadoInvalidos", total > invalidos.length ? `Se muestran ${coNum(invalidos.length)} de ${coNum(total)}; el resto está en la hoja INVALIDOS del control.` : "");
-    co("invalidos").innerHTML = invalidos.map(f => `
-        <tr><td>${coEsc(f.DOCUMENTO)}</td><td>${coEsc(f.NOMBRE)}</td><td>${coEsc(f.EMAIL)}</td><td>${coEsc(f.MOTIVO)}</td>
-            <td><input class="co-corregir${f.SUGERENCIA ? " sugerido" : ""}" data-original="${coEsc(f.EMAIL)}" value="${coEsc(f.SUGERENCIA || "")}" placeholder="correo correcto" aria-label="Correo correcto de ${coEsc(f.EMAIL)}"></td></tr>`).join("");
+    co("invalidos").innerHTML = invalidos.map(f => {
+        const sintaxis = /SINTAXIS/.test(f.MOTIVO || "");
+        const accion = f.SUGERENCIA ? "CORREGIR" : "";
+        // «Usarlo» no tiene sentido si el correo está mal escrito: se corrige o se descarta
+        const opciones = Object.entries(ACCION_TEXTO).filter(([v]) => !(v === "VALIDO" && sintaxis))
+            .map(([v, t]) => `<option value="${v}"${v === accion ? " selected" : ""}>${t}</option>`).join("");
+        return `<tr class="accion-${accion}" data-sugerencia="${f.SUGERENCIA ? "1" : ""}" data-sintaxis="${sintaxis ? "1" : ""}">
+            <td>${coEsc(f.DOCUMENTO)}<small>${coEsc(f.NOMBRE)}</small></td>
+            <td>${coEsc(f.EMAIL)}<small>${coEsc(f.MOTIVO)}</small></td>
+            <td><select data-original="${coEsc(f.EMAIL)}" aria-label="Qué hacer con ${coEsc(f.EMAIL)}">${opciones}</select></td>
+            <td><input class="co-corregir${f.SUGERENCIA ? " sugerido" : ""}" value="${coEsc(f.SUGERENCIA || "")}" placeholder="correo correcto" aria-label="Correo correcto de ${coEsc(f.EMAIL)}"${accion === "CORREGIR" ? "" : " disabled"}></td></tr>`;
+    }).join("");
+}
+
+function coAccionFila(fila, accion) {
+    const select = fila.querySelector("select"), input = fila.querySelector("input.co-corregir");
+    if (![...select.options].some(o => o.value === accion)) return;
+    select.value = accion;
+    fila.className = `accion-${accion}`;
+    input.disabled = accion !== "CORREGIR";
+}
+
+function coEventosInvalidos() {
+    co("invalidos").addEventListener("change", e => {
+        if (e.target.tagName === "SELECT") {
+            coAccionFila(e.target.closest("tr"), e.target.value);
+            if (e.target.value === "CORREGIR") e.target.closest("tr").querySelector("input.co-corregir").focus();
+        }
+    });
+    co("bloqueInvalidos").addEventListener("click", e => {
+        const masivo = e.target?.dataset?.masivo;
+        if (!masivo) return;
+        co("invalidos").querySelectorAll("tr").forEach(fila => {
+            if (fila.querySelector("select").value !== "") return;
+            if (masivo === "CORREGIR" && fila.dataset.sugerencia) coAccionFila(fila, "CORREGIR");
+            if (masivo === "DESCARTAR" && fila.dataset.sintaxis && !fila.dataset.sugerencia) coAccionFila(fila, "DESCARTAR");
+        });
+    });
 }
 
 async function coGenerar() {
@@ -223,14 +260,18 @@ async function coGuardarPares(pares) {
 }
 
 async function coCorregirInvalidos() {
-    const pares = Array.from(co("invalidos").querySelectorAll("input.co-corregir"))
-        .filter(i => i.value.trim()).map(i => ({ original: i.dataset.original, corregido: i.value.trim() }));
-    if (!pares.length) { coEstadoLocal("estadoInvalidos", "Escribe al menos un correo correcto.", "error"); return; }
+    const pares = [];
+    for (const fila of co("invalidos").querySelectorAll("tr")) {
+        const select = fila.querySelector("select"), corregido = fila.querySelector("input.co-corregir").value.trim();
+        if (!select.value || (select.value === "CORREGIR" && !corregido)) continue;
+        pares.push({ original: select.dataset.original, accion: select.value, corregido: select.value === "CORREGIR" ? corregido : "" });
+    }
+    if (!pares.length) { coEstadoLocal("estadoInvalidos", "Elige qué hacer con al menos un correo.", "error"); return; }
     const boton = co("btnCorregirInvalidos");
     coOcupado(boton, true);
     try {
         const r = await coGuardarPares(pares);
-        coMensaje(`${coNum(r.guardadas)} correcciones guardadas. Volviendo a armar la base…`);
+        coMensaje(`${coNum(r.guardadas)} correos guardados. Volviendo a armar la base…`);
         await coGenerar();
     } catch (error) {
         coEstadoLocal("estadoInvalidos", error.message, "error");
@@ -245,10 +286,12 @@ function coPintarCorreo(c) {
     const fuentes = (c.fuentes || []).map(f => `${f.Fuente} (${coNum(f.Documentos)} doc.)`).join(" · ")
         || "no está en los archivos cargados; puede venir de la asignación o de las bases internas";
     const chips = [c.sintaxis_ok ? "" : '<span class="co-chip malo">Sintaxis inválida</span>',
-        c.correccion && c.correccion.original === c.email ? `<span class="co-chip aviso">Se corrige a ${coEsc(c.correccion.corregido)}</span>` : "",
+        c.correccion && c.correccion.original === c.email && c.correccion.tipo === "CORREGIR" ? `<span class="co-chip aviso">Se corrige a ${coEsc(c.correccion.corregido)}</span>` : "",
+        c.correccion && c.correccion.original === c.email && c.correccion.tipo === "VALIDO" ? '<span class="co-chip bien">Marcado como correcto</span>' : "",
+        c.correccion && c.correccion.original === c.email && c.correccion.tipo === "DESCARTAR" ? '<span class="co-chip malo">Descartado</span>' : "",
         c.correccion && c.correccion.corregido === c.email ? `<span class="co-chip bien">Corrección de ${coEsc(c.correccion.original)}</span>` : "",
         devol.length ? "" : '<span class="co-chip bien">Sin devoluciones</span>'].join("");
-    const anular = c.correccion ? `<button type="button" class="co-link" data-anular-correccion="${coEsc(c.correccion.original)}">Anular corrección</button>` : "";
+    const anular = c.correccion ? `<button type="button" class="co-link" data-anular-correccion="${coEsc(c.correccion.original)}">Quitar marca</button>` : "";
     return `<article class="co-correo">
         <header><b>${coEsc(c.email)}</b>${chips}</header>
         <small>Fuentes: ${coEsc(fuentes)}</small>
@@ -256,7 +299,9 @@ function coPintarCorreo(c) {
         <div class="co-fila">
             <input class="co-corregir" data-original="${coEsc(c.email)}" placeholder="correo correcto" aria-label="Correo correcto">
             <button type="button" class="co-secundario co-chico" data-corregir="${coEsc(c.email)}">Corregir</button>
-            <button type="button" class="co-link" data-negra="${coEsc(c.email)}">Pasar a lista negra</button>
+            ${c.sintaxis_ok ? `<button type="button" class="co-link" data-marcar="VALIDO" data-email="${coEsc(c.email)}">Está bien, usarlo</button>` : ""}
+            <button type="button" class="co-link" data-marcar="DESCARTAR" data-email="${coEsc(c.email)}">Descartar</button>
+            <button type="button" class="co-link" data-negra="${coEsc(c.email)}">Lista negra</button>
             ${anular}
         </div>
     </article>`;
@@ -289,12 +334,15 @@ async function coAccionBusqueda(e) {
             if (!input.value.trim()) { input.focus(); return; }
             const r = await coGuardarPares([{ original: d.corregir, corregido: input.value.trim() }]);
             if (r.guardadas) { coMensaje(`Corregido: ${d.corregir} → ${input.value.trim()}`); await coBuscar(); }
+        } else if (d.marcar) {
+            const r = await coGuardarPares([{ original: d.email, accion: d.marcar }]);
+            if (r.guardadas) { coMensaje(`${d.email}: ${ACCION_TEXTO[d.marcar].toLowerCase()}.`); await coBuscar(); }
         } else if (d.anularCorreccion) {
-            if (!confirm(`¿Anular la corrección de ${d.anularCorreccion}?`)) return;
+            if (!confirm(`¿Quitar la marca de ${d.anularCorreccion}? Vuelve a tratarse como antes.`)) return;
             await coPedir(`${CORREOS_API}/correcciones/anular`, {
                 method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ original: d.anularCorreccion })
             });
-            coMensaje("Corrección anulada.");
+            coMensaje("Marca quitada.");
             await coBuscar();
         } else if (d.negra || d.negraDoc) {
             co("lnEmail").value = d.negra || "";
@@ -555,6 +603,7 @@ function coIniciar() {
     co("btnGenerar").addEventListener("click", coGenerar);
     co("descargas").addEventListener("click", e => { if (e.target?.dataset?.descargar) coDescargar(e.target.dataset.descargar); });
     co("btnCorregirInvalidos").addEventListener("click", coCorregirInvalidos);
+    coEventosInvalidos();
     co("btnBuscar").addEventListener("click", coBuscar);
     co("txtBuscar").addEventListener("keydown", e => { if (e.key === "Enter") coBuscar(); });
     co("resultadoBuscar").addEventListener("click", coAccionBusqueda);

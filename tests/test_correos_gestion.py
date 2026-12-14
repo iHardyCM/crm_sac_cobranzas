@@ -72,7 +72,7 @@ def test_guardar_correcciones_valida_cada_par():
                                       {"original": "z@x.con", "corregido": "z@x"}], "40000000")
     assert r["guardadas"] == 1 and len(r["errores"]) == 3
     merge = [p for q, p in conn.llamadas if q.startswith("MERGE correo.Correccion")]
-    assert merge == [{"o": "a@gmial.com", "c": "a@gmail.com", "g": "MANUAL", "u": "40000000"}]
+    assert merge == [{"o": "a@gmial.com", "c": "a@gmail.com", "t": "CORREGIR", "g": "MANUAL", "u": "40000000"}]
 
 
 def test_lista_negra_manual_por_alcance():
@@ -134,3 +134,21 @@ def test_lista_negra_por_archivo_sin_banco_vale_para_todos():
     ins = next(p for q, p in conn_ok.llamadas if q.startswith("INSERT INTO correo.ListaNegra"))
     assert r["filas_guardadas"] == 2 and all(f["Alcance"] == "TODOS" and f["IdEntidad"] is None for f in ins)
     assert ins[0]["Motivo"] == "Pedido banco" and ins[1]["Motivo"] is None and ins[1]["Documento"] is None
+
+
+def test_acciones_valido_y_descartar():
+    conn = _Conn()
+    r = g.guardar_correcciones(conn, [{"original": "azarate@prolimpsac.com", "accion": "VALIDO"},
+                                      {"original": "..@hotmail.com", "accion": "descartar"},
+                                      {"original": "..@hotmail.com", "accion": "VALIDO"},
+                                      {"original": "a@x.com", "accion": "CORREGIR", "corregido": "a@x.com"}], "4")
+    assert r["guardadas"] == 2 and len(r["errores"]) == 2
+    merge = [p for q, p in conn.llamadas if q.startswith("MERGE correo.Correccion")]
+    assert merge[0]["t"] == "VALIDO" and merge[0]["c"] is None and merge[1]["t"] == "DESCARTAR"
+
+
+def test_supresion_respeta_correos_marcados_validos():
+    conn = _Conn()
+    cs.leer_supresion(conn, 2, True)
+    q = next(q for q, p in conn.llamadas if "FROM correo.Devolucion" in q)
+    assert "v.Tipo = 'VALIDO'" in q and "d.FechaHora" in q and "d.Categoria = 'INVALIDO'" in q

@@ -44,13 +44,15 @@ def buscar(conn, texto: str) -> Dict[str, Any]:
     # Correcciones: el correo buscado como original o como corregido
     correcciones = {}
     if emails:
-        for o, c, u, f in conn.execute(text("""
-                SELECT EmailOriginal, EmailCorregido, Usuario, Fecha FROM correo.Correccion
+        for o, c, u, f, t in conn.execute(text("""
+                SELECT EmailOriginal, EmailCorregido, Usuario, Fecha, Tipo FROM correo.Correccion
                 WHERE Activo = 1 AND (EmailOriginal IN :e OR EmailCorregido IN :e)""").bindparams(
                     _expandir("e")), {"e": emails}).fetchall():
-            correcciones.setdefault(str(o), {"original": str(o), "corregido": str(c), "usuario": u,
-                                             "fecha": f.isoformat() if hasattr(f, "isoformat") else f})
-            correcciones.setdefault(str(c), correcciones[str(o)])
+            info = {"original": str(o), "corregido": str(c) if c else None, "tipo": t, "usuario": u,
+                    "fecha": f.isoformat() if hasattr(f, "isoformat") else f}
+            correcciones.setdefault(str(o), info)
+            if c:
+                correcciones.setdefault(str(c), info)
     correos = []
     for e in emails:
         devol = _fechas(conn.execute(text("""
@@ -81,25 +83,41 @@ def _expandir(nombre: str):
 
 
 # ---------------------------------------------------------------- correcciones
+ACCIONES = ("CORREGIR", "VALIDO", "DESCARTAR")
+
+
 def guardar_correcciones(conn, pares: List[Dict[str, Any]], usuario: str, origen: str = "MANUAL") -> Dict[str, Any]:
-    """pares: [{original, corregido}]. Guarda (o reemplaza) cada corrección válida y devuelve qué no se guardó."""
+    """pares: [{original, accion?, corregido?}]. accion: CORREGIR (por defecto, con el corregido), VALIDO (el correo
+    está bien: se ignoran sus devoluciones «inválido» hasta hoy) o DESCARTAR (no se puede corregir: no se usa ni vuelve
+    a la lista de inválidos). Guarda o reemplaza cada una y devuelve las que no se guardaron."""
     verificar_fase1c(conn)
     guardadas, errores = 0, []
     for p in pares:
         o, c = email_norm(p.get("original")), email_norm(p.get("corregido"))
-        if not o or not c:
+        accion = str(p.get("accion") or "CORREGIR").strip().upper()
+        if not o:
             continue
-        if o == c:
-            errores.append({"original": o, "corregido": c, "motivo": "Es el mismo correo"})
+        if accion not in ACCIONES:
+            errores.append({"original": o, "corregido": c, "motivo": "Acción no reconocida"})
             continue
-        if not PATRON_EMAIL.match(c):
-            errores.append({"original": o, "corregido": c, "motivo": "El corregido no es un correo válido"})
+        if accion == "CORREGIR":
+            if not c:
+                continue
+            if o == c:
+                errores.append({"original": o, "corregido": c, "motivo": "Es el mismo correo: usa «Está bien, usarlo»"})
+                continue
+            if not PATRON_EMAIL.match(c):
+                errores.append({"original": o, "corregido": c, "motivo": "El corregido no es un correo válido"})
+                continue
+        elif accion == "VALIDO" and not PATRON_EMAIL.match(o):
+            errores.append({"original": o, "corregido": "", "motivo": "No se puede usar: tiene la sintaxis mal; corrígelo"})
             continue
         conn.execute(text("""
             MERGE correo.Correccion AS t USING (SELECT :o AS EmailOriginal) AS s ON t.EmailOriginal = s.EmailOriginal
-            WHEN MATCHED THEN UPDATE SET EmailCorregido = :c, Origen = :g, Usuario = :u, Fecha = SYSDATETIME(), Activo = 1
-            WHEN NOT MATCHED THEN INSERT (EmailOriginal, EmailCorregido, Origen, Usuario) VALUES (:o, :c, :g, :u);"""),
-            {"o": o[:320], "c": c[:320], "g": origen[:10], "u": str(usuario)[:20]})
+            WHEN MATCHED THEN UPDATE SET EmailCorregido = :c, Tipo = :t, Origen = :g, Usuario = :u, Fecha = SYSDATETIME(), Activo = 1
+            WHEN NOT MATCHED THEN INSERT (EmailOriginal, EmailCorregido, Tipo, Origen, Usuario) VALUES (:o, :c, :t, :g, :u);"""),
+            {"o": o[:320], "c": c[:320] if accion == "CORREGIR" else None, "t": accion, "g": origen[:10],
+             "u": str(usuario)[:20]})
         guardadas += 1
     return {"guardadas": guardadas, "errores": errores}
 
