@@ -38,6 +38,45 @@ function coPlantilla(cabecera, nombre) {
     setTimeout(() => { URL.revokeObjectURL(enlace.href); enlace.remove(); }, 1000);
 }
 
+// Caja de archivo: muestra el nombre y el tamaño, y acepta arrastrar y soltar.
+function coTamano(bytes) {
+    if (bytes >= 1048576) return `${(bytes / 1048576).toLocaleString("es-PE", { maximumFractionDigits: 1 })} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024)).toLocaleString("es-PE")} KB`;
+}
+
+function coPintarArchivo(input) {
+    const caja = input.closest?.(".co-archivo");
+    if (!caja) return;
+    const nombre = caja.querySelector("[data-nombre]"), detalle = caja.querySelector("[data-detalle]");
+    nombre.dataset.vacio ??= nombre.textContent;
+    detalle.dataset.vacio ??= detalle.textContent;
+    const archivo = input.files?.[0];
+    caja.classList.toggle("con-archivo", !!archivo);
+    nombre.textContent = archivo ? archivo.name : nombre.dataset.vacio;
+    detalle.textContent = archivo ? `${coTamano(archivo.size)} · clic para cambiarlo` : detalle.dataset.vacio;
+    caja.querySelector(".co-archivo-boton").textContent = archivo ? "Cambiar" : "Elegir";
+}
+
+function coLimpiarArchivo(id) {
+    co(id).value = "";
+    coPintarArchivo(co(id));
+}
+
+function coPrepararArchivos() {
+    document.querySelectorAll(".co-archivo").forEach(caja => {
+        const input = caja.querySelector("input[type=file]");
+        input.addEventListener("change", () => coPintarArchivo(input));
+        ["dragenter", "dragover"].forEach(ev => caja.addEventListener(ev, e => { e.preventDefault(); caja.classList.add("arrastrando"); }));
+        ["dragleave", "drop"].forEach(ev => caja.addEventListener(ev, () => caja.classList.remove("arrastrando")));
+        caja.addEventListener("drop", e => {
+            e.preventDefault();
+            if (!e.dataTransfer?.files?.length) return;
+            input.files = e.dataTransfer.files;
+            input.dispatchEvent(new Event("change"));
+        });
+    });
+}
+
 function coPintarFormato() {
     const f = FORMATOS[co("selTipo").value] || {};
     co("formatoCarga").textContent = f.texto || "";
@@ -281,7 +320,7 @@ async function coArchivoCorrecciones(confirmar) {
         const errores = r.con_error ? ` · ${coNum(r.con_error)} con error (corregido inválido o igual al original)` : "";
         if (confirmar) {
             coEstadoLocal("estadoCorrecciones", `${coNum(r.guardadas)} correcciones guardadas${errores}.`, "ok");
-            co("archivoCorrecciones").value = "";
+            coLimpiarArchivo("archivoCorrecciones");
             co("btnGuardarCorrecciones").disabled = true;
         } else {
             coEstadoLocal("estadoCorrecciones", `${coNum(r.pares)} pares para guardar${errores}.`, "ok");
@@ -435,7 +474,7 @@ async function coGuardar() {
         const repetidas = r.filas_ya_cargadas ? ` (${coNum(r.filas_ya_cargadas)} ya estaban cargadas)` : "";
         coEstadoLocal("estadoCarga", `Guardada la carga ${r.id_carga}: ${coNum(r.filas_guardadas)} filas nuevas${repetidas}.`, "ok");
         coMensaje(`Carga ${r.id_carga} guardada.`);
-        co("archivo").value = "";
+        coLimpiarArchivo("archivo");
         co("previa").hidden = true;
         co("campoHoja").hidden = true;
         await coCargarInicio();
@@ -535,6 +574,7 @@ function coIniciar() {
         if (f?.cabecera) coPlantilla(f.cabecera, f.nombre);
     });
     co("btnPlantillaCorrecciones").addEventListener("click", () => coPlantilla(["CORREO_ORIGINAL", "CORREO_CORREGIDO"], "plantilla_correcciones.csv"));
+    coPrepararArchivos();
     coPintarFormato();
     coPintarAlcance();
     co("btnRevisar").addEventListener("click", coRevisar);

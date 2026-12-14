@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/correos.css?v=cbdf0c3abd">
+    <link rel="stylesheet" href="../css/correos.css?v=40211c7f65">
 </head>
 <body>
 <main class="co-page">
@@ -97,7 +97,14 @@
             </div>
             <div class="co-fila" style="margin-top:10px">
                 <label class="co-campo" id="campoFuente" hidden>Fuente <input id="txtFuente" type="text" placeholder="ARCHIVO BANCO, SEARCH…" maxlength="60"></label>
-                <label class="co-campo">Archivo <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv,.zip"></label>
+                <div class="co-campo co-crece">Archivo
+                    <label class="co-archivo" for="archivo">
+                        <input id="archivo" type="file" accept=".xlsx,.xlsm,.xls,.csv,.zip">
+                        <span class="co-archivo-icono" aria-hidden="true">⇪</span>
+                        <span class="co-archivo-texto"><b data-nombre>Elige o arrastra el archivo aquí</b><small data-detalle>Excel, CSV o el .zip de Teleprom · hasta 200 MB</small></span>
+                        <span class="co-archivo-boton">Elegir</span>
+                    </label>
+                </div>
                 <label class="co-campo" id="campoHoja" hidden>Hoja <select id="selHoja"></select></label>
             </div>
             <div class="co-formato">
@@ -134,7 +141,14 @@
                 <button type="button" class="co-link" id="btnPlantillaCorrecciones">Descargar plantilla</button>
             </div>
             <div class="co-fila">
-                <label class="co-campo">Archivo <input id="archivoCorrecciones" type="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
+                <div class="co-campo co-crece">Archivo
+                    <label class="co-archivo" for="archivoCorrecciones">
+                        <input id="archivoCorrecciones" type="file" accept=".xlsx,.xlsm,.xls,.csv">
+                        <span class="co-archivo-icono" aria-hidden="true">⇪</span>
+                        <span class="co-archivo-texto"><b data-nombre>Elige o arrastra el archivo aquí</b><small data-detalle>Excel o CSV</small></span>
+                        <span class="co-archivo-boton">Elegir</span>
+                    </label>
+                </div>
                 <button id="btnRevisarCorrecciones" type="button" class="co-secundario">Revisar</button>
                 <button id="btnGuardarCorrecciones" type="button" disabled>Guardar correcciones</button>
             </div>
@@ -217,6 +231,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=2297e5ca73"></script>
+<script src="../js/correos.js?v=f2b02ed8ca"></script>
 </body>
 </html>
