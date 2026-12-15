@@ -414,3 +414,24 @@ def test_reprocesar_sbs_guardadas_en_orden_de_confirmacion(tmp_path, monkeypatch
 def test_insertar_sbs_vacio_no_toca_la_base():
     eng = _EngineSbs(instalada=True)
     assert imp._insertar_sbs(pd.DataFrame(), 202612, eng) == (0, None) and eng.log == []
+
+
+# ---------------------------------------------------------------- correos de Search (14/12/2026)
+def test_confirmar_pasa_los_correos_de_search_a_la_base_de_correos(tmp_path, monkeypatch):
+    """Hardy: los correos de Search deben llegar solos a la pantalla Correos, sin subirlos uno a uno."""
+    monkeypatch.setattr(imp, "CARPETA_RESULTADOS", tmp_path)
+    llamadas = []
+    monkeypatch.setattr(imp, "guardar_correos_search",
+                        lambda correos, archivos, usuario, engine: llamadas.append((correos, archivos, usuario)) or (2, None))
+    eng = _EnginePrevia()
+    token = imp.previa([("Busqueda_1.xlsx", _search())], "HCRUZ", 202612, engine=eng)["Token"]
+    r = imp.confirmar(token, "HCRUZ", 202612, "133", engine=eng)
+    assert r["Correos"] == 2
+    correos, archivos, usuario = llamadas[0]
+    assert sorted(correos.Email) == ["a@b.com", "c@d.com"] and archivos == ["Busqueda_1.xlsx"] and usuario == "HCRUZ"
+
+
+def test_sin_esquema_de_correos_la_carga_de_search_sigue():
+    correos = pd.DataFrame({"Documento": ["11111111"], "Email": ["a@b.com"]})
+    n, aviso = imp.guardar_correos_search(correos, ["B.xlsx"], "HCRUZ", _EnginePrevia())
+    assert n == 0 and "correos_fase1" in aviso

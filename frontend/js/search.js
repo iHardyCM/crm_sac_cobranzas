@@ -351,11 +351,12 @@ async function seGuardar() {
         se("resultadoResumen").textContent = `${seNum(r.Dni)} DNI guardados · ${seNum(r.Insertados)} insertados · `
             + `${seNum(r.Reemplazados)} reemplazados · ${periodoTexto(r.Codmes)}`
             + (r.Carteras ? ` · referencia ${r.Carteras}` : "")
-            + (r.SbsDetalle ? ` · ${seNum(r.SbsDetalle)} deudas por entidad` : "");
+            + (r.SbsDetalle ? ` · ${seNum(r.SbsDetalle)} deudas por entidad` : "")
+            + (r.Correos ? ` · ${seNum(r.Correos)} correos para la base de correos` : "");
         sePintarTelefonos("resultadoTelefonos", "opcionesTelefonosResultado", p.Token,
                           r.Telefonos || p.Telefonos, p.TelefonosDescartados);
         // El detalle SBS se guarda aparte: si falla, la carga igual queda guardada y aquí se avisa (Hardy, 10/12/2026).
-        const avisoSbs = (r.Avisos || []).filter(a => a.includes("SBS")).join(" ");
+        const avisoSbs = (r.Avisos || []).filter(a => a.includes("SBS") || a.includes("correos de Search")).join(" ");
         seMensaje(avisoSbs, !!avisoSbs);
         seSondearAplicacion();
         await seCargarLista();

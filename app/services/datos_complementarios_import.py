@@ -407,6 +407,7 @@ def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
     if lectura is not None:
         candidatos = search.candidatos_telefono(lectura)
         candidatos.to_pickle(carpeta / "telefonos.pkl")
+        correos_search(lectura).to_pickle(carpeta / "correos.pkl")
         opciones = {}
         for clave, opcion, meses in OPCIONES_TELEFONOS:
             r = search.exportar_telefonos(candidatos, opcion, meses, str(codmes)).resumen
@@ -417,6 +418,31 @@ def _guardar_resultados(lectura, tabla: pd.DataFrame, usuario: str, codmes: int,
     (carpeta / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return {"Token": token, "Telefonos": opciones, "TelefonosDescartados": descartados,
             "DniResumen": len(tabla), "VenceEnHoras": HORAS_RESULTADOS}
+
+
+def correos_search(lectura) -> pd.DataFrame:
+    """Correos de la hoja CORREOS de Search: [Documento, Email]."""
+    t = lectura.tabla("correo") if lectura is not None else pd.DataFrame()
+    if t.empty or "dni" not in t.columns or "correo" not in t.columns:
+        return pd.DataFrame(columns=["Documento", "Email"])
+    return pd.DataFrame({"Documento": t["dni"], "Email": t["correo"]}).dropna()
+
+
+def guardar_correos_search(correos: pd.DataFrame, archivos: Sequence[str], usuario: str, engine) -> Tuple[int, Optional[str]]:
+    """Los correos de Search pasan a la base de correos (correo.CorreoArchivo, fuente SEARCH, para todos los bancos),
+    para no subirlos aparte en la pantalla Correos (Hardy, 14/12/2026). Si falla, la carga de Search sigue."""
+    if correos is None or correos.empty:
+        return 0, None
+    try:
+        from app.services import correos_service
+        with engine.begin() as conn:
+            if conn.execute(text("SELECT OBJECT_ID('correo.CorreoArchivo')")).scalar() is None:
+                return 0, "Los correos de Search no se guardaron: falta el esquema correo (correos_fase1_20261214.sql)."
+            n = correos_service.guardar_correos(conn, correos, "SEARCH", " + ".join(archivos) or "Search", usuario)
+        return n, None
+    except Exception:  # noqa: BLE001
+        logger.exception("No se pudieron guardar los correos de Search")
+        return 0, "Los correos de Search no se guardaron (ver log). La carga de datos complementarios sí quedó."
 
 
 def _abrir(token: str, usuario: str, es_admin: bool = False) -> Tuple[Path, Dict[str, Any]]:
@@ -549,6 +575,10 @@ def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuar
     sbs_filas, aviso_sbs = _insertar_sbs(detalle_sbs(lectura), codmes, engine)
     if aviso_sbs:
         avisos.append(aviso_sbs)
+    correos_filas, aviso_correos = guardar_correos_search(
+        correos_search(lectura), [d["Archivo"] for d in detalle if d["Formato"] == "SEARCH"], usuario, engine)
+    if aviso_correos:
+        avisos.append(aviso_correos)
     resultados = None
     if lectura is not None:
         resultados = _guardar_resultados(lectura, tabla, usuario, codmes,
@@ -556,7 +586,8 @@ def importar(archivos: Sequence[Tuple[str, bytes]], codmes: Optional[int], usuar
         _marcar_guardada(CARPETA_RESULTADOS / resultados["Token"], codmes, tabla)
     return {"Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
             "Insertados": insertados, "Reemplazados": reemplazados, "SbsDetalle": sbs_filas,
-            "CrucePorCartera": cruce, "Archivos": detalle, "Avisos": avisos, "Resultados": resultados}
+            "CrucePorCartera": cruce, "Archivos": detalle, "Avisos": avisos, "Resultados": resultados,
+            "Correos": correos_filas}
 
 
 # ---------------------------------------------------------------- previa y confirmación (pantalla)
@@ -697,12 +728,16 @@ def confirmar(token: str, usuario: str, codmes: Optional[int] = None, carteras: 
     insertados, reemplazados, cruce = _insertar(tabla, codmes, str(usuario)[:50], texto_carteras, engine)
     archivo_sbs = carpeta / "sbs_detalle.pkl"
     sbs_filas, aviso_sbs = _insertar_sbs(pd.read_pickle(archivo_sbs) if archivo_sbs.exists() else None, codmes, engine)
+    archivo_correos = carpeta / "correos.pkl"
+    correos_filas, aviso_correos = guardar_correos_search(
+        pd.read_pickle(archivo_correos) if archivo_correos.exists() else None,
+        list(meta.get("archivos") or []), usuario, engine)
     meta = _marcar_guardada(carpeta, codmes, tabla)
-    avisos = list(meta.get("avisos", [])) + ([aviso_sbs] if aviso_sbs else [])
+    avisos = list(meta.get("avisos", [])) + ([aviso_sbs] if aviso_sbs else []) + ([aviso_correos] if aviso_correos else [])
     return {"Token": token, "Codmes": codmes, "Carteras": texto_carteras, "Dni": len(tabla),
             "Insertados": insertados, "Reemplazados": reemplazados, "SbsDetalle": sbs_filas, "CrucePorCartera": cruce,
             "Archivos": meta.get("detalle", []), "Avisos": avisos,
-            "Telefonos": meta.get("telefonos")}
+            "Telefonos": meta.get("telefonos"), "Correos": correos_filas}
 
 
 # ---------------------------------------------------------------- qué falta buscar en Search
