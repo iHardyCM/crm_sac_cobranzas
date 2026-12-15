@@ -142,16 +142,18 @@ function coLista(id, datos) {
 }
 
 function coMostrarResumen(r) {
+    // Primera fila: conteos; segunda: montos a lo ancho (no se cortan aunque pasen los S/ 10 millones)
     const tiles = [
         ["Correos en la base", coNum(r.correos_base)],
-        ["Clientes en la base", `${coNum(r.clientes_base)} de ${coNum(r.clientes)}`],
-        ["Deuda total", coSoles(r.deuda_total_base)],
-        r.importe_base !== null && r.importe_base !== undefined ? ["Importe de cancelación", coSoles(r.importe_base)] : ["Capital", coSoles(r.capital_base)],
+        ["Clientes en la base", coNum(r.clientes_base), "", `de ${coNum(r.clientes)}`],
         ["Correos quitados", coNum(r.correos_quitados)],
-        ["Para revisar", coNum(r.revisar), r.revisar > 0]
+        ["Para revisar", coNum(r.revisar), r.revisar > 0 ? "alerta" : ""],
+        ["Deuda total", coSoles(r.deuda_total_base), "monto"],
+        r.importe_base !== null && r.importe_base !== undefined
+            ? ["Importe de cancelación", coSoles(r.importe_base), "monto"] : ["Capital", coSoles(r.capital_base), "monto"]
     ];
-    co("tiles").innerHTML = tiles.map(([t, v, alerta]) =>
-        `<div class="co-tile${alerta ? " alerta" : ""}"><span>${coEsc(t)}</span><b>${coEsc(v)}</b></div>`).join("");
+    co("tiles").innerHTML = tiles.map(([t, v, clase, extra]) =>
+        `<div class="co-tile ${clase || ""}"><span>${coEsc(t)}</span><b title="${coEsc(v)}">${coEsc(v)}${extra ? ` <small>${coEsc(extra)}</small>` : ""}</b></div>`).join("");
     co("avisos").innerHTML = (r.avisos || []).map(a => `<li>${coEsc(a)}</li>`).join("");
     coLista("motivos", r.quitados_por_motivo);
     coLista("fuentes", r.por_fuente);
@@ -174,7 +176,8 @@ function coPintarInvalidos(invalidos, total) {
         // «Usarlo» no tiene sentido si el correo está mal escrito: se corrige o se descarta
         const opciones = Object.entries(ACCION_TEXTO).filter(([v]) => !(v === "VALIDO" && sintaxis))
             .map(([v, t]) => `<option value="${v}"${v === accion ? " selected" : ""}>${t}</option>`).join("");
-        return `<tr class="accion-${accion}" data-sugerencia="${f.SUGERENCIA ? "1" : ""}" data-sintaxis="${sintaxis ? "1" : ""}">
+        const devuelto = /DEVOLUCI[ÓO]N: INVALIDO/.test(f.MOTIVO || "");
+        return `<tr class="accion-${accion}" data-sugerencia="${f.SUGERENCIA ? "1" : ""}" data-sintaxis="${sintaxis ? "1" : ""}" data-devuelto="${devuelto ? "1" : ""}">
             <td>${coEsc(f.DOCUMENTO)}<small>${coEsc(f.NOMBRE)}</small></td>
             <td>${coEsc(f.EMAIL)}<small>${coEsc(f.MOTIVO)}</small></td>
             <td><select data-original="${coEsc(f.EMAIL)}" aria-label="Qué hacer con ${coEsc(f.EMAIL)}">${opciones}</select></td>
@@ -204,6 +207,8 @@ function coEventosInvalidos() {
             if (fila.querySelector("select").value !== "") return;
             if (masivo === "CORREGIR" && fila.dataset.sugerencia) coAccionFila(fila, "CORREGIR");
             if (masivo === "DESCARTAR" && fila.dataset.sintaxis && !fila.dataset.sugerencia) coAccionFila(fila, "DESCARTAR");
+            // Teleprom los devolvió como inválidos pero el correo está bien escrito (suelen estar mal tipificados)
+            if (masivo === "VALIDO" && !fila.dataset.sintaxis && !fila.dataset.sugerencia && fila.dataset.devuelto) coAccionFila(fila, "VALIDO");
         });
     });
 }
