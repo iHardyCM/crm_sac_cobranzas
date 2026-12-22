@@ -356,6 +356,63 @@ class CampanasTest(unittest.TestCase):
         self.assertFalse(ec["seguro_ajustado_por_asignacion"])
         self.assertEqual([c["seguro_fuente"] for c in ec["cuotas"]], ["SAC", "SAC"])
 
+    # Última cuota (Hardy, 22/12/2026): solo aplica la cancelación. Montos de un caso real, identificadores ficticios.
+    def _ultima_cuota(self, saldo=404.35, ult=18, asig=None, **cambios):
+        datos = dict(ult=ult, venc=20260804, hoy=139, vencidas=1, ct={"CT 1": 404.35, "CT 2": 0.0, "CT 3": 0.0},
+                     cargos={"CT 11": 1.0, "CT 12": 0.0, "CT 13": 17.77, "CT 14": 90.0, "CT 15": 24.45})
+        datos.update(cambios)
+        fila = sac(**datos)
+        fila["SdoCapital "] = saldo
+        campos = {"Camp1Cuota%": "25% Capital", "Campaña Final 1 Cuota": 303.2625, "Cancelación%": "15% Capital",
+                  "Cancelacion": 343.6975, "NROCUOTAS": 18.0, "NROCUOTASPAGADAS": 17.0, **(asig or {})}
+        return construir_estado_cuenta({"operacion": "3021004587", "cuotas_vencidas": 1}, [fila], asignacion(**campos))
+
+    def test_ultima_cuota_cobra_la_cancelacion(self):
+        ec = self._ultima_cuota()
+        self.assertEqual(ec["cuotas_cierre_credito"], 1)
+        cobro = ec["cuotas"][0]["cobro"]
+        self.assertEqual((cobro["es_cancelacion"], cobro["monto"], cobro["porcentaje"]), (True, 343.6975, "15% Capital"))
+        c1 = ec["campanas"]["cuotas"][0]
+        self.assertEqual((c1["aplica"], c1["monto"], c1["motivo"]), (False, None, crm.motivo_cierre_credito(1)))
+        self.assertEqual(c1["monto_asignacion"], 303.2625)  # lo que envió el banco se conserva
+        self.assertEqual(ec["advertencias"], [])
+
+    def test_ultima_cuota_sin_monto_de_cancelacion_avisa(self):
+        ec = self._ultima_cuota(asig={"Cancelación%": None, "Cancelacion": None})
+        self.assertIsNone(ec["cuotas"][0]["cobro"]["monto"])
+        self.assertTrue(any("no trae ese monto" in a for a in ec["advertencias"]))
+
+    def test_no_es_ultima_cuota_mantiene_la_campana(self):
+        casos = {"queda otra cuota": dict(ult=17), "saldo mayor que la cuota": dict(saldo=800.0),
+                 "sin total de cuotas": dict(asig={"NROCUOTAS": None}), "dos vencidas": dict(vencidas=2)}
+        for nombre, cambios in casos.items():
+            with self.subTest(nombre):
+                ec = self._ultima_cuota(**cambios)
+                self.assertIsNone(ec["cuotas_cierre_credito"])
+                self.assertEqual(ec["cuotas"][0]["cobro"]["monto"], 303.2625)
+
+    def test_varias_cuotas_que_cierran_el_credito(self):
+        # Debe la 17 y la 18 de 18: pagando solo la 17 va su campaña; pagando las dos, la cancelación.
+        dos = dict(ult=17, vencidas=2, saldo=804.35, ct={"CT 1": 400.0, "CT 2": 404.35, "CT 3": 0.0},
+                   asig={"Campaña Final 1 Cuota": 300.0, "Camp2Cuota%": "25% Capital", "Campaña Final 2 Cuota": 603.2625,
+                         "Cancelacion": 683.6975})
+        ec = self._ultima_cuota(**dos)
+        self.assertEqual(ec["cuotas_cierre_credito"], 2)
+        parcial, cierre = [c["cobro"] for c in ec["cuotas"]]
+        self.assertEqual((parcial.get("es_cancelacion"), parcial["monto"]), (None, 300.0))
+        self.assertEqual((cierre["es_cancelacion"], cierre["monto"]), (True, 683.6975))
+        c1, c2, c3, _ = ec["campanas"]["cuotas"]
+        self.assertEqual((c1["aplica"], c2["aplica"], c2["motivo"]), (True, False, crm.motivo_cierre_credito(2)))
+        self.assertEqual(c3["motivo"], "El cliente tiene 2 cuotas vencidas.")
+        self.assertEqual(ec["advertencias"], [])
+
+    def test_ultima_cuota_por_vencer_no_cierra(self):
+        # Debe la 17 vencida y la 18 aún no vence: sigue la campaña de 1 cuota.
+        ec = self._ultima_cuota(ult=17, hoy=5, saldo=804.35, ct={"CT 1": 400.0, "CT 2": 404.35, "CT 3": 0.0},
+                                asig={"Campaña Final 1 Cuota": 300.0, "Cancelacion": 683.6975})
+        self.assertIsNone(ec["cuotas_cierre_credito"])
+        self.assertEqual(ec["cuotas"][0]["cobro"]["monto"], 300.0)
+
     def test_interpretar_campana(self):
         self.assertEqual(crm.interpretar_campana("45% Capital")["descuento"], 45.0)
         self.assertEqual(crm.interpretar_campana(" 5 % capital ")["tipo"], "CAPITAL")

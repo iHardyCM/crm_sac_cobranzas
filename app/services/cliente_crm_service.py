@@ -1818,6 +1818,31 @@ def construir_campanas_asignacion(indice: Dict[str, Any], vencidas: Optional[Lis
     return {"disponible": disponible, "cuotas": cuotas, "cancelacion": cancelacion}
 
 
+def motivo_cierre_credito(cuotas: int) -> str:
+    if cuotas == 1:
+        return "Es la última cuota del crédito: solo aplica la cancelación."
+    return f"Con estas {cuotas} cuotas termina el crédito: se cobra la cancelación."
+
+
+def cuotas_que_cierran_credito(filas: List[Dict[str, Any]], cuotas_vencidas: Optional[int],
+                               cuotas_aprobadas: Optional[int], saldo_capital: Optional[float]) -> Optional[int]:
+    """Cuántas cuotas hay que pagar para terminar el crédito, si todo lo que queda ya está vencido (Hardy, 22/12/2026).
+
+    Pide que cuadren todas las señales: la carga trae todas las vencidas, seguidas, ninguna por vencer, la última es la
+    N.° final del crédito y su capital suma todo el saldo capital. Si falta un dato o no cuadra devuelve None y rige la
+    campaña de siempre.
+    """
+    if not filas or not cuotas_aprobadas or saldo_capital is None or cuotas_vencidas != len(filas):
+        return None
+    if any(f["por_vencer"] or f["capital"] is None for f in filas):
+        return None
+    if [f["numero"] for f in filas] != list(range(cuotas_aprobadas - len(filas) + 1, cuotas_aprobadas + 1)):
+        return None
+    if abs(saldo_capital - sum(f["capital"] for f in filas)) > 0.05:
+        return None
+    return len(filas)
+
+
 def completar_seguro_con_asignacion(filas: List[Dict[str, Any]], vencidas: List[Dict[str, Any]],
                                     campanas: Dict[str, Any]) -> bool:
     """Seguro completo de cada cuota (Hardy, 24/11/2026).
@@ -2031,8 +2056,25 @@ def construir_estado_cuenta(operacion: Dict[str, Any], filas_sac: List[Dict[str,
     base["seguro_ajustado_por_asignacion"] = completar_seguro_con_asignacion(filas, vencidas_lista, campanas)
     for fila in filas:
         fila["cobro"] = None
+    # Cierre del crédito (Hardy, 22/12/2026): pagar todas las cuotas que quedan cancela el crédito, así que ahí se cobra la
+    # cancelación y no la campaña de k cuotas que igual llega en la asignación. Si paga menos cuotas, sigue su campaña.
+    # Va después del seguro, que se despeja de la campaña original.
+    cuotas_aprobadas = base["cuotas_aprobadas_asignacion"] or entero(operacion.get("cuotas_aprobadas"))
+    cierre = cuotas_que_cierran_credito(filas, vencidas, cuotas_aprobadas, saldo_capital)
+    base["cuotas_cierre_credito"] = cierre
+    if cierre:
+        # monto_asignacion conserva lo que envió el banco, como referencia.
+        campanas["cuotas"][cierre - 1].update(aplica=False, motivo=motivo_cierre_credito(cierre), monto=None,
+                                              monto_fuente=None, monto_calculado=None, coincide=None)
+        if campanas["cancelacion"]["monto"] is None:
+            advertencias.append(f"{motivo_cierre_credito(cierre)} La asignación no trae ese monto.")
     for i, fila in enumerate(vencidas_lista):
-        if i < len(campanas["cuotas"]):
+        if cierre and i == cierre - 1:
+            c = campanas["cancelacion"]
+            fila["cobro"] = {"cuotas": cierre, "es_cancelacion": True, "porcentaje": c["porcentaje"], "tipo": c["tipo"],
+                             "regla": c["regla"], "monto": c["monto"], "monto_fuente": c["monto_fuente"],
+                             "coincide": c["coincide"]}
+        elif i < len(campanas["cuotas"]):
             c = campanas["cuotas"][i]
             fila["cobro"] = {"cuotas": c["cuotas"], "porcentaje": c["porcentaje"], "tipo": c["tipo"],
                              "regla": c["regla"], "monto": c["monto"], "monto_fuente": c["monto_fuente"],

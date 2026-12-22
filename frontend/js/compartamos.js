@@ -1298,6 +1298,7 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
 //   "100% Intereses" -> capital + seguro (CT k1) · "Sin Campania" -> cuota completa. Solo cuentan cuotas vencidas.
 function celdaCobroCampanaCRM(cobro) {
     if (!cobro || !tieneValor(cobro.monto)) return "—";
+    if (cobro.es_cancelacion) return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>Cancelación${tieneValor(cobro.porcentaje) ? ` ${h(cobro.porcentaje)}` : ""}</small>`;
     const etiqueta = cobro.tipo === "SIN_CAMPANA" ? "Sin campaña" : (cobro.porcentaje || cobro.regla);
     return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>${h(etiqueta)}</small>`;
 }
@@ -1307,6 +1308,10 @@ function cifraCobroEstadoCuentaCRM(cifra, sel, ec) {
     const sol = valor => tieneValor(valor) ? `S/ ${montoEntero(valor)}` : "—";
     const referencias = `mínimo ${sol(sel.acumuladoMinimo)} · total ${sol(sel.acumuladoTotal)}`;
     const cobro = sel.cobro;
+    // Paga todo lo que queda del crédito (Hardy, 22/12/2026): se cobra la cancelación, no la campaña de cuotas.
+    if (cobro && cobro.es_cancelacion && tieneValor(cobro.monto)) {
+        return cifra(`Cancelación del crédito${tieneValor(cobro.porcentaje) ? ` · ${cobro.porcentaje}` : ""}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.cuotas > 1 ? `Con estas ${format(cobro.cuotas)} cuotas termina el crédito` : "Es la última cuota"}: no aplica la campaña de cuota · sin campaña: ${referencias}. ${queda}`, "is-cobrar");
+    }
     if (cobro && tieneValor(cobro.monto) && (cobro.tipo === "CAPITAL" || cobro.tipo === "INTERESES")) {
         return cifra(`A cobrar hasta la N.° ${format(sel.numero)} · ${cobro.porcentaje || cobro.regla}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.regla} · sin campaña: ${referencias}. ${queda}`, "is-cobrar");
     }
@@ -1346,6 +1351,7 @@ function renderEstadoCuentaCampanasCRM(item, ec) {
             <li><b>X% Capital:</b> se cobra solo el capital de esas cuotas con el descuento (es el monto “Campaña Final” de la asignación).</li>
             <li><b>100% Intereses:</b> se cobra capital + seguro; se condonan intereses y moras. <b>Sin Campania:</b> se cobra la cuota completa.</li>
             <li>La campaña de k cuotas cuenta solo las cuotas <b>vencidas</b>, empezando por la más antigua.</li>
+            <li><b>Cierre del crédito:</b> si paga todas las cuotas que le quedan (o solo debe la última), se cobra la <b>cancelación</b>. Si paga solo una parte, aplica la campaña de esas cuotas.</li>
             <li>Si el monto de la asignación no coincide con el cálculo sobre la carga de hoy, <b>se cobra el mayor</b> y se marca “!” (la asignación puede incluir seguros pendientes que la carga no trae). Montos redondeados hacia arriba al sol; el exacto aparece al pasar el cursor.</li>
             <li><b>Por confirmar con Compartamos:</b> condiciones de cada campaña (fecha límite, pago único).</li>
         </ul>

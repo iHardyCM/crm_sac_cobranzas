@@ -111,6 +111,23 @@ assert.match(mayorAsig, /Cálculo hoy: S\/ 119\.27/);
 const mayorCalc = vm.runInContext(`verificacionCampanaCRM({coincide: false, monto_fuente: "CALCULO", monto_asignacion: 190, monto_calculado: 193.92})`, radar);
 assert.match(mayorCalc, /Se cobra el mayor \(cálculo de hoy\)/);
 
+// Última cuota del crédito (22/12/2026): se cobra la cancelación, no la campaña de 1 cuota.
+radar.ecUltima = { ...ec, cuotas_cierre_credito: 1, conciliacion: { ...ec.conciliacion, cuotas_en_sac: 1, cuotas_vencidas: 1 }, cuotas: [
+    { ...ec.cuotas[0], numero: 18, dias_vencida: 139, capital: 404.35, cargos: 133.22, seguro: 1, total: 537.57, queda_con_dias: 0,
+        cobro: { cuotas: 1, es_cancelacion: true, porcentaje: "15% Capital", tipo: "CAPITAL", regla: "Saldo capital − 15%", monto: 343.6975 } },
+] };
+const ultima = vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecUltima, "resumen", 0)`, radar);
+assert.match(ultima, /Cancelación del crédito · 15% Capital/);
+assert.match(ultima, /<b>S\/ 344<\/b><small>Cancelación 15% Capital<\/small>/);
+assert.match(ultima, /Es la última cuota: no aplica la campaña de cuota/);
+// Dos cuotas que cierran el crédito: la primera con su campaña, las dos juntas con cancelación.
+radar.ecCierre = { ...ec, cuotas_cierre_credito: 2, conciliacion: { ...ec.conciliacion, cuotas_en_sac: 2, cuotas_vencidas: 2 }, cuotas: [
+    { ...ec.cuotas[0], numero: 17, cobro: { cuotas: 1, porcentaje: "25% Capital", tipo: "CAPITAL", regla: "Capital − 25%", monto: 300 } },
+    { ...ec.cuotas[1], numero: 18, cobro: { cuotas: 2, es_cancelacion: true, porcentaje: "15% Capital", tipo: "CAPITAL", regla: "Saldo capital − 15%", monto: 683.6975 } },
+] };
+assert.match(vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecCierre, "resumen", 0)`, radar), /A cobrar hasta la N\.° 17 · 25% Capital/);
+assert.match(vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecCierre, "resumen", 1)`, radar), /Con estas 2 cuotas termina el crédito/);
+
 // Desglose con el caso del banco: capital, seguro e intereses por separado; la fila y el pie cuadran.
 const desgloseBanco = vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 12}, ecBanco, "desglose", 0)`, radar);
 assert.match(desgloseBanco, /<th scope="col">Seguro<\/th>/);
