@@ -1202,8 +1202,14 @@ function pintarEstadoCuentaCRM() {
 
 function textoQuedaConCRM(fila) {
     if (!tieneValor(fila?.queda_con_dias)) return null;
-    if (Number(fila.queda_con_dias) === 0) return "Queda al día";
+    if (Number(fila.queda_con_dias) === 0) return fila.cobro?.es_cancelacion ? "Crédito cancelado" : "Queda al día";
     return `Queda con ${format(fila.queda_con_dias)} días de atraso${fila.queda_con_estimado ? " (aprox.)" : ""}${fila.queda_con_fuera_carga ? ", según el vencimiento proyectado de la siguiente cuota, que no viene en la carga" : ""}`;
+}
+
+// "11 y 12" · "10, 11 y 12"
+function listaCuotasCRM(filas) {
+    const numeros = filas.map(fila => format(fila.numero));
+    return numeros.length < 2 ? numeros.join("") : `${numeros.slice(0, -1).join(", ")} y ${numeros[numeros.length - 1]}`;
 }
 
 function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 0) {
@@ -1222,15 +1228,15 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
     const resumen = `<div class="crm-ec-resumen">
         ${cifra("Mínimo a cobrar · capital + seguro", sol(totales.minimo), `Piso de cobro: requiere aprobación de la sectorista; por debajo se escala. Total con intereses: ${sol(totales.total)} · ${filas.length} cuota${filas.length === 1 ? "" : "s"}`, "is-minimo")}
         ${cifra("Días de atraso hoy", tieneValor(ec.dias_atraso_hoy) ? format(ec.dias_atraso_hoy) : "—", tieneValor(filas[0].fecha_vencimiento) ? `Desde ${formatFecha(filas[0].fecha_vencimiento)}` : null, "is-alerta")}
-        ${cifra("Cuotas vencidas", tieneValor(conc.cuotas_vencidas) ? `${format(conc.cuotas_vencidas)}${tieneValor(aprobadas) ? ` de ${format(aprobadas)}` : ""}` : "—", `Más antigua: N.° ${format(filas[0].numero)}`)}
-        ${cifraCobroEstadoCuentaCRM(cifra, sel, ec)}
+        ${ec.cuotas_cierre_credito ? cifra("Cuotas que debe", `N.° ${listaCuotasCRM(filas)}`, `${filas.length === 1 ? "Es la última" : `Son las ${filas.length} últimas`} de ${format(aprobadas)}: no le queda ninguna otra`) : cifra("Cuotas vencidas", tieneValor(conc.cuotas_vencidas) ? `${format(conc.cuotas_vencidas)}${tieneValor(aprobadas) ? ` de ${format(aprobadas)}` : ""}` : "—", `Más antigua: N.° ${format(filas[0].numero)}`)}
+        ${cifraCobroEstadoCuentaCRM(cifra, sel, ec, filas)}
     </div>`;
     const faltan = conc.completo === false && tieneValor(conc.cuotas_vencidas) ? Math.max(0, Number(conc.cuotas_vencidas) - Number(conc.cuotas_en_sac || 0)) : 0;
     const aviso = faltan ? `<div class="crm-modal-aviso crm-ec-aviso"><strong>La carga trae ${h(format(conc.cuotas_en_sac))} de ${h(format(conc.cuotas_vencidas))} cuotas vencidas.</strong><span>Faltan las ${h(format(faltan))} más recientes: lo que debe el cliente es mayor que lo que se ve aquí. Si paga hasta la última cuota de la carga, los días con que queda se estiman con el vencimiento proyectado de la siguiente (≈).</span></div>` : "";
     const rango = i => `rango-${Math.min(i, 2)}`;
     const desgloseCargos = fila => Object.entries(fila.componentes_cargos || {}).map(([nombre, valor]) => `${nombre}: ${tieneValor(valor) ? montoPlano(valor) : "—"}`).join(" · ");
     const sim = fila => !ec.simulacion_disponible || !tieneValor(fila.queda_con_dias) ? "—"
-        : Number(fila.queda_con_dias) === 0 ? `<b class="crm-ec-aldia">Al día</b>`
+        : Number(fila.queda_con_dias) === 0 ? `<b class="crm-ec-aldia">${fila.cobro?.es_cancelacion ? "Crédito cancelado" : "Al día"}</b>`
         : `<b${fila.queda_con_fuera_carga ? ` title="${attr(`La cuota N.° ${format(Number(fila.numero) + 1)} no viene en la carga: su vencimiento se proyecta cada ${format(ec.meses_entre_cuotas_estimado)} mes`)}"` : ""}>${h(format(fila.queda_con_dias))}</b> días${fila.queda_con_estimado ? " ≈" : ""}`;
     const estimada = fila => fila.fecha_estimada ? ` <span class="crm-ec-estimada" title="Fecha estimada: la carga solo trae el vencimiento de la cuota más antigua">≈</span>` : "";
     const seguroAjustado = Boolean(ec.seguro_ajustado_por_asignacion);
@@ -1253,7 +1259,7 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
             <td class="crm-ec-numero" data-label="Cuota"><span><i class="crm-ec-marca" aria-hidden="true"></i>N.° ${h(format(fila.numero))}</span></td>
             <td class="crm-ec-izq" data-label="Vence"><span>${tieneValor(fila.fecha_vencimiento) ? formatFecha(fila.fecha_vencimiento) : "—"}${estimada(fila)}</span></td>
             <td class="${fila.por_vencer ? "crm-ec-por-vencer" : rango(i)}" data-label="Días vencida"><span>${fila.por_vencer ? "Por vencer" : tieneValor(fila.dias_vencida) ? `${format(fila.dias_vencida)}${fila.fecha_estimada ? "≈" : ""}` : "—"}</span></td>${celdas(fila)}
-            <td class="crm-ec-con-campana" data-label="Con campaña"><span>${celdaCobroCampanaCRM(fila.cobro)}</span></td>
+            <td class="crm-ec-con-campana" data-label="Con campaña"><span>${celdaCobroCampanaCRM(fila.cobro, filas.slice(0, i + 1))}</span></td>
             <td data-label="Si paga hasta aquí"><span>${sim(fila)}</span></td>
         </tr>`).join("");
     const columnas = desgloseVista ? 10 : 9;
@@ -1283,7 +1289,7 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
     return `${resumen}${aviso}
         <section class="crm-ec-panel" aria-label="Cuotas vencidas">
             <table class="crm-ec-tabla">
-                <thead><tr><th scope="col" class="crm-ec-izq">Cuota</th><th scope="col" class="crm-ec-izq">Vence</th><th scope="col">Días vencida</th>${encabezado}<th scope="col">Con campaña<small>a cobrar</small></th><th scope="col">Si paga hasta aquí<small>queda con</small></th></tr></thead>
+                <thead><tr><th scope="col" class="crm-ec-izq">Cuota</th><th scope="col" class="crm-ec-izq">Vence</th><th scope="col">Días vencida</th>${encabezado}<th scope="col">Con campaña<small>pago total hasta esa cuota</small></th><th scope="col">Si paga hasta aquí<small>queda con</small></th></tr></thead>
                 <tbody>${filasHtml}${faltantesHtml}</tbody>${pie}
             </table>
         </section>
@@ -1296,26 +1302,31 @@ function renderEstadoCuentaCuotasCRM(item, ec, vista = "resumen", hastaPedido = 
 // Regla (Hardy, 11/11/2026; verificada con el cronograma del banco), calculada en el backend:
 //   "X% Capital" -> capital de las k cuotas x (100 - X)% (= Campaña Final k Cuota)
 //   "100% Intereses" -> capital + seguro (CT k1) · "Sin Campania" -> cuota completa. Solo cuentan cuotas vencidas.
-function celdaCobroCampanaCRM(cobro) {
+// El monto es por todas las cuotas hasta esa fila, no solo por la de la fila: con 2 o más se dice cuáles incluye.
+function celdaCobroCampanaCRM(cobro, incluidas = []) {
     if (!cobro || !tieneValor(cobro.monto)) return "—";
-    if (cobro.es_cancelacion) return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>Cancelación${tieneValor(cobro.porcentaje) ? ` ${h(cobro.porcentaje)}` : ""}</small>`;
+    const juntas = incluidas.length > 1 ? `<small class="crm-ec-juntas">por las cuotas ${h(listaCuotasCRM(incluidas))} juntas</small>` : "";
+    if (cobro.es_cancelacion) return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>Cancelación${tieneValor(cobro.porcentaje) ? ` ${h(cobro.porcentaje)}` : ""}</small>${juntas}`;
     const etiqueta = cobro.tipo === "SIN_CAMPANA" ? "Sin campaña" : (cobro.porcentaje || cobro.regla);
-    return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>${h(etiqueta)}</small>`;
+    return `<b>S/ ${montoEntero(montoArriba(cobro.monto))}</b><small>${h(etiqueta)}</small>${juntas}`;
 }
 
-function cifraCobroEstadoCuentaCRM(cifra, sel, ec) {
+function cifraCobroEstadoCuentaCRM(cifra, sel, ec, filas = []) {
     const queda = (ec.simulacion_disponible && textoQuedaConCRM(sel)) || `Días resultantes: no se pueden calcular. ${ec.simulacion_motivo || ""}`;
     const sol = valor => tieneValor(valor) ? `S/ ${montoEntero(valor)}` : "—";
     const referencias = `mínimo ${sol(sel.acumuladoMinimo)} · total ${sol(sel.acumuladoTotal)}`;
     const cobro = sel.cobro;
+    const cancelacion = filas.find(fila => fila.cobro?.es_cancelacion && tieneValor(fila.cobro.monto));
+    const paraCancelar = cancelacion && cancelacion !== sel
+        ? `. Para cancelar todo el crédito (cuotas ${listaCuotasCRM(filas)}): S/ ${montoEntero(montoArriba(cancelacion.cobro.monto))}.` : "";
     // Paga todo lo que queda del crédito (Hardy, 22/12/2026): se cobra la cancelación, no la campaña de cuotas.
     if (cobro && cobro.es_cancelacion && tieneValor(cobro.monto)) {
-        return cifra(`Cancelación del crédito${tieneValor(cobro.porcentaje) ? ` · ${cobro.porcentaje}` : ""}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.cuotas > 1 ? `Con estas ${format(cobro.cuotas)} cuotas termina el crédito` : "Es la última cuota"}: no aplica la campaña de cuota · sin campaña: ${referencias}. ${queda}`, "is-cobrar");
+        return cifra(`Cancelación del crédito${tieneValor(cobro.porcentaje) ? ` · ${cobro.porcentaje}` : ""}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.cuotas > 1 ? `Un solo pago por las cuotas ${listaCuotasCRM(filas)}` : "Es la última cuota"}: no aplica la campaña de cuota · sin campaña: ${referencias}. ${queda}`, "is-cobrar");
     }
     if (cobro && tieneValor(cobro.monto) && (cobro.tipo === "CAPITAL" || cobro.tipo === "INTERESES")) {
-        return cifra(`A cobrar hasta la N.° ${format(sel.numero)} · ${cobro.porcentaje || cobro.regla}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.regla} · sin campaña: ${referencias}. ${queda}`, "is-cobrar");
+        return cifra(`A cobrar hasta la N.° ${format(sel.numero)} · ${cobro.porcentaje || cobro.regla}`, `S/ ${montoEntero(montoArriba(cobro.monto))}`, `${cobro.regla} · sin campaña: ${referencias}. ${queda}${paraCancelar}`, "is-cobrar");
     }
-    return cifra(`Si paga hasta la N.° ${format(sel.numero)} · capital + seguro`, sol(sel.acumuladoMinimo), `Total con intereses: ${sol(sel.acumuladoTotal)}. ${queda}`, "is-cobrar");
+    return cifra(`Si paga hasta la N.° ${format(sel.numero)} · capital + seguro`, sol(sel.acumuladoMinimo), `Total con intereses: ${sol(sel.acumuladoTotal)}. ${queda}${paraCancelar}`, "is-cobrar");
 }
 
 function verificacionCampanaCRM(c) {
@@ -1342,7 +1353,7 @@ function renderEstadoCuentaCampanasCRM(item, ec) {
             <td data-label="Verificación">${noAplica ? "—" : verificacionCampanaCRM(c)}</td></tr>`;
     }).join("");
     const cancel = campanas.cancelacion || {};
-    const filaCancel = `<tr class="crm-ec-cancelacion"><td data-label="Campaña">Cancelación<span>Cancelación%</span></td>
+    const filaCancel = `<tr class="crm-ec-cancelacion"><td data-label="Campaña">Cancelación<span>Todo el crédito · Cancelación%</span></td>
         <td data-label="Condición">${tieneValor(cancel.porcentaje) ? h(cancel.porcentaje) : "—"}</td>
         <td data-label="Qué se cobra">${h(cancel.regla || "—")}${tieneValor(cancel.base_capital) ? `<span>Saldo capital ${h(money(cancel.base_capital))}</span>` : ""}</td>
         <td class="numero" data-label="A cobrar"${tieneValor(cancel.monto) ? ` title="${attr(money(cancel.monto))}"` : ""}>${montoCelda(cancel)}</td>

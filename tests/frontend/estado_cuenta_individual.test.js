@@ -126,7 +126,16 @@ radar.ecCierre = { ...ec, cuotas_cierre_credito: 2, conciliacion: { ...ec.concil
     { ...ec.cuotas[1], numero: 18, cobro: { cuotas: 2, es_cancelacion: true, porcentaje: "15% Capital", tipo: "CAPITAL", regla: "Saldo capital − 15%", monto: 683.6975 } },
 ] };
 assert.match(vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecCierre, "resumen", 0)`, radar), /A cobrar hasta la N\.° 17 · 25% Capital/);
-assert.match(vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecCierre, "resumen", 1)`, radar), /Con estas 2 cuotas termina el crédito/);
+assert.match(vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, ecCierre, "resumen", 1)`, radar), /Un solo pago por las cuotas 17 y 18/);
+// El monto de la segunda fila es por las dos cuotas juntas y deja el crédito cancelado, no "al día".
+const cierre = vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 18}, {...ecCierre, cuotas: [ecCierre.cuotas[0], {...ecCierre.cuotas[1], queda_con_dias: 0}]}, "resumen", 0)`, radar);
+assert.match(cierre, /<b>S\/ 684<\/b><small>Cancelación 15% Capital<\/small><small class="crm-ec-juntas">por las cuotas 17 y 18 juntas<\/small>/);
+assert.match(cierre, /Para cancelar todo el crédito \(cuotas 17 y 18\): S\/ 684/);
+assert.match(cierre, /Cuotas que debe<\/span><b>N\.° 17 y 18<\/b><small>Son las 2 últimas de 18/);
+assert.match(cierre, /Crédito cancelado/);
+assert.doesNotMatch(cierre, /Al día|Queda al día/);
+assert.match(ultima, /Es la última de 18/);
+assert.equal((ultima.match(/juntas/g) || []).length, 0);
 
 // Desglose con el caso del banco: capital, seguro e intereses por separado; la fila y el pie cuadran.
 const desgloseBanco = vm.runInContext(`renderEstadoCuentaCuotasCRM({cuotas_aprobadas: 12}, ecBanco, "desglose", 0)`, radar);
