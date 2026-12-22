@@ -5961,8 +5961,13 @@ function pintarFichaPautaIa(items, data = {}) {
         return;
     }
     const bloquesHtml = [...grupos.entries()].map(([bloque, criterios]) => {
-        const peso = criterios.reduce((total, item) => total + Number(item.peso ?? item.puntaje_maximo ?? 0), 0);
-        const nota = criterios.reduce((total, item) => total + Number(item.nota ?? item.puntaje_obtenido ?? 0), 0);
+        // Mismo denominador que el score y que las tarjetas por bloque: lo que
+        // no aplica, no es evaluable o esta en revision no cuenta como perdido.
+        const medidos = criterios.filter(item => !["NA", "NE", "RH"].includes(calificacionCortaSgcIa(item.calificacion)));
+        const sumarPeso = lista => lista.reduce((total, item) => total + Number(item.peso ?? item.puntaje_maximo ?? 0), 0);
+        const peso = sumarPeso(medidos);
+        const fueraMedicion = sumarPeso(criterios) - peso;
+        const nota = medidos.reduce((total, item) => total + Number(item.nota ?? item.puntaje_obtenido ?? 0), 0);
         const brechas = criterios.filter(item => ["NC", "P", "RH"].includes(calificacionCortaSgcIa(item.calificacion))).length;
         const nombreBloque = nombreBloquePautaIa(bloque, criterios, data);
         return `
@@ -5972,7 +5977,7 @@ function pintarFichaPautaIa(items, data = {}) {
                         <strong>${escapeHtml(bloque)}</strong>
                         ${nombreBloque ? `<em>${escapeHtml(nombreBloque)}</em>` : ""}
                     </span>
-                    <small>${formatoPeso(nota)} / ${formatoPeso(peso)} pts · ${formatoNumero(brechas)} brecha(s)</small>
+                    <small>${medidos.length ? `${formatoPeso(nota)} / ${formatoPeso(peso)} pts` : "Sin puntos medidos"}${fueraMedicion > 0 ? ` · ${formatoPeso(fueraMedicion)} pts fuera de medición` : ""} · ${formatoNumero(brechas)} brecha(s)</small>
                 </header>
                 <div class="audit-sgc-table-wrap">
                     <table class="audit-sgc-table pauta-criterios-table">

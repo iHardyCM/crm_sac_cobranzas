@@ -6202,8 +6202,7 @@ def normalizar_errores_criticos_v2(value, evaluacion: List[Dict]) -> List[Dict]:
                 "segmento_copc": item.get("segmento_copc"),
                 "grupo_error_sgc": item.get("grupo_error_sgc"),
                 "grupo_sgc_codigo": item.get("grupo_sgc_codigo"),
-                "factor_sgc": item.get("factor_sgc"),
-                "categoria": item.get("factor_sgc"),
+                **clasificacion_visible_hallazgo(item),
                 "severidad": "REVISION" if calificacion == "Requiere revisión" else ("ANULANTE" if item.get("puede_descalificar") else "GRAVE"),
                 "automatico": bool(item.get("puede_descalificar")),
                 "requiere_revision": bool(item.get("requiere_revision")),
@@ -6223,6 +6222,34 @@ def normalizar_errores_criticos_v2(value, evaluacion: List[Dict]) -> List[Dict]:
                 "tipo_evidencia": item.get("tipo_evidencia") or "",
             })
     return rows
+
+
+def clasificacion_visible_hallazgo(item: Dict) -> Dict:
+    """
+    Factor y motivo con los que un criterio se muestra como hallazgo.
+
+    El hallazgo y el detalle de la evaluacion describen el MISMO criterio, asi
+    que deben decir lo mismo. El catalogo historico (mibanco_quality_pauta)
+    conserva los nombres de la v1: PECN.2 seguia apareciendo como "Negociación
+    escalonada" en los hallazgos y como "Alternativas de pago" en el detalle.
+    Para criterios de pauta manda el nombre con que se evaluo esta llamada.
+    Solo afecta textos: no toca grupos, estados ni puntajes.
+    """
+    codigo = str(item.get("codigo_criterio") or "").strip().upper()
+    factor = item.get("factor_sgc")
+    if codigo.startswith(("PENC.", "PECUF.", "PECN.", "PECC.")):
+        nombre = str(item.get("item") or "").strip()
+        if nombre.upper().startswith(codigo):
+            nombre = nombre[len(codigo):].strip()
+        factor = nombre or factor
+    return {
+        "factor_sgc": factor,
+        "categoria": factor,
+        # El motivo es la explicacion de ESTA llamada, la misma que muestra el
+        # detalle. "hallazgo" puede traer el texto de plantilla de las guardas,
+        # que se vuelven a ejecutar cada vez que se abre la ficha.
+        "motivo": item.get("motivo") or item.get("hallazgo"),
+    }
 
 
 def normalizar_hallazgos_no_criticos_v2(value, evaluacion: List[Dict]) -> List[Dict]:
@@ -6270,8 +6297,7 @@ def normalizar_hallazgos_no_criticos_v2(value, evaluacion: List[Dict]) -> List[D
             "segmento_copc": item.get("segmento_copc"),
             "grupo_error_sgc": item.get("grupo_error_sgc"),
             "grupo_sgc_codigo": item.get("grupo_sgc_codigo"),
-            "factor_sgc": item.get("factor_sgc"),
-            "categoria": item.get("factor_sgc"),
+            **clasificacion_visible_hallazgo(item),
             "severidad": "REVISION" if calificacion == "Requiere revisión" else normalizar_severidad(item.get("severidad_base") or item.get("severidad") or "MEDIA"),
             "calificacion": calificacion,
             "hallazgo": item.get("hallazgo"),
@@ -6283,6 +6309,10 @@ def normalizar_hallazgos_no_criticos_v2(value, evaluacion: List[Dict]) -> List[D
             "codigo_criterio": item.get("codigo_criterio"),
             "criterios_relacionados": [item.get("codigo_criterio")] if item.get("codigo_criterio") else [],
             "error_sgc_confirmado": bool(item.get("error_sgc_confirmado")),
+            # Igual que en los hallazgos criticos: sin este dato el front
+            # descarta los incumplimientos POR AUSENCIA (no hubo cierre, no
+            # hubo promesa) porque no traen una frase que citar.
+            "tipo_evidencia": item.get("tipo_evidencia") or "",
         })
     return rows + salida
 
