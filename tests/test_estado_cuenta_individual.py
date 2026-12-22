@@ -377,10 +377,18 @@ class CampanasTest(unittest.TestCase):
         self.assertEqual(c1["monto_asignacion"], 303.2625)  # lo que envió el banco se conserva
         self.assertEqual(ec["advertencias"], [])
 
-    def test_ultima_cuota_sin_monto_de_cancelacion_avisa(self):
-        ec = self._ultima_cuota(asig={"Cancelación%": None, "Cancelacion": None})
-        self.assertIsNone(ec["cuotas"][0]["cobro"]["monto"])
-        self.assertTrue(any("no trae ese monto" in a for a in ec["advertencias"]))
+    def test_cierre_sin_campana_de_cancelacion_mantiene_la_de_cuota(self):
+        # 490 de 1721 créditos por cerrar (22/12/2026) traen la cancelación "Sin Campania": no se quedan sin monto.
+        ec = self._ultima_cuota(asig={"Cancelación%": "Sin Campania", "Cancelacion": None})
+        cobro = ec["cuotas"][0]["cobro"]
+        self.assertEqual((cobro.get("es_cancelacion"), cobro["monto"]), (None, 303.2625))
+        self.assertTrue(ec["campanas"]["cuotas"][0]["aplica"])
+        self.assertTrue(any("no trae campaña de cancelación" in a for a in ec["advertencias"]))
+
+    def test_cancelacion_mayor_que_el_saldo_no_se_cobra(self):
+        ec = self._ultima_cuota(asig={"Cancelacion": 924.11})
+        self.assertEqual(ec["cuotas"][0]["cobro"]["monto"], 303.2625)
+        self.assertTrue(any("supera el saldo capital" in a for a in ec["advertencias"]))
 
     def test_no_es_ultima_cuota_mantiene_la_campana(self):
         casos = {"queda otra cuota": dict(ult=17), "saldo mayor que la cuota": dict(saldo=800.0),

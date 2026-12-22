@@ -2062,14 +2062,21 @@ def construir_estado_cuenta(operacion: Dict[str, Any], filas_sac: List[Dict[str,
     cuotas_aprobadas = base["cuotas_aprobadas_asignacion"] or entero(operacion.get("cuotas_aprobadas"))
     cierre = cuotas_que_cierran_credito(filas, vencidas, cuotas_aprobadas, saldo_capital)
     base["cuotas_cierre_credito"] = cierre
-    if cierre:
+    # Sin una cancelación utilizable se mantiene la campaña de cuotas: no se deja al agente sin monto. Una cancelación
+    # mayor que el saldo capital de hoy es de una asignación anterior a un pago.
+    monto_cancelacion = campanas["cancelacion"]["monto"]
+    usa_cancelacion = bool(cierre) and monto_cancelacion is not None and monto_cancelacion <= saldo_capital + 0.05
+    if cierre and not usa_cancelacion:
+        causa = ("la asignación no trae campaña de cancelación" if monto_cancelacion is None else
+                 f"el monto de cancelación ({monto_cancelacion:.2f}) supera el saldo capital de hoy ({saldo_capital:.2f})")
+        advertencias.append(f"Pagar todas las cuotas vencidas cierra el crédito, pero {causa}: "
+                            "se mantiene la campaña de cuotas.")
+    if usa_cancelacion:
         # monto_asignacion conserva lo que envió el banco, como referencia.
         campanas["cuotas"][cierre - 1].update(aplica=False, motivo=motivo_cierre_credito(cierre), monto=None,
                                               monto_fuente=None, monto_calculado=None, coincide=None)
-        if campanas["cancelacion"]["monto"] is None:
-            advertencias.append(f"{motivo_cierre_credito(cierre)} La asignación no trae ese monto.")
     for i, fila in enumerate(vencidas_lista):
-        if cierre and i == cierre - 1:
+        if usa_cancelacion and i == cierre - 1:
             c = campanas["cancelacion"]
             fila["cobro"] = {"cuotas": cierre, "es_cancelacion": True, "porcentaje": c["porcentaje"], "tipo": c["tipo"],
                              "regla": c["regla"], "monto": c["monto"], "monto_fuente": c["monto_fuente"],
