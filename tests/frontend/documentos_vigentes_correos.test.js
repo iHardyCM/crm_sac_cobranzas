@@ -71,6 +71,14 @@ for (const id of ["126", "128"]) {
     assert.match(resultado.destinatarios, new RegExp(supervisorIndividual));
 }
 
-assert.match(vm.runInContext("destinatariosCastigo({correoGa: '', correoAgencia: ''})", context), new RegExp(supervisorCastigo));
-assert.doesNotMatch(vm.runInContext("destinatariosCastigo({correoGa: '', correoAgencia: ''})", context), /supervisor\.compartamos@biznescob\.pe/);
+const destinatariosCastigo = () => vm.runInContext("destinatariosCastigo({correoGa: '', correoAgencia: ''})", context);
+const supervisorCastigoIndividual = /supervisor\.compartamos@biznescob\.com\.pe/;
+
+cartera = "124";
+assert.match(destinatariosCastigo(), supervisorCastigoIndividual);
+assert.doesNotMatch(destinatariosCastigo(), new RegExp(supervisorCastigo));
+
+cartera = "144";
+assert.match(destinatariosCastigo(), new RegExp(supervisorCastigo));
+assert.doesNotMatch(destinatariosCastigo(), supervisorCastigoIndividual);
 console.log("Correos de carteras vigentes y asuntos CSM/IND: OK");

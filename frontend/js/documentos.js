@@ -2844,8 +2844,16 @@ function agenciasCastigoDiferentes(origen = null, destino = null) {
 }
 
 
+function esCarteraCastigoIndividual() {
+    return Number(document.getElementById("documentoCartera")?.value) === 124;
+}
+
+
 function destinatariosCastigo(agencia = null) {
-    return destinatariosCompartamosConAgencia(agencia, "Cesar Eloy Surichaqui Chirinos <supervisor4.compartamos@biznescob.com.pe>");
+    const supervisor = esCarteraCastigoIndividual()
+        ? "supervisor.compartamos@biznescob.com.pe"
+        : "Cesar Eloy Surichaqui Chirinos <supervisor4.compartamos@biznescob.com.pe>";
+    return destinatariosCompartamosConAgencia(agencia, supervisor);
 }
 
 
