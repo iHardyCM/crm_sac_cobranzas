@@ -719,6 +719,7 @@ def contencion_registro(row):
         pct_cancelacion=row.get("PctCancelacionCliente"),
         cuotas_aprobadas=row.get("NroCuotas_Aprobadas"),
         cuotas_pagadas=row.get("NroCuotasPagadas"),
+        saldo_capital=row.get("SdoCapital"),
     )
 
 
@@ -992,6 +993,11 @@ def consultar_datos_documento(dni=None, operacion=None, codigo_grupo=None, cod_c
         registros = fetch_resultset(cursor)
         for registro in registros:
             registro["Contencion"] = contencion_registro(registro)
+            # La cancelación de la asignación queda vieja si el cliente pagó después: se usa la de hoy.
+            cancelacion_hoy = (registro["Contencion"].get("cancelacion") or {}).get("monto")
+            if cancelacion_hoy is not None:
+                registro["MtoCancelacionAsignacion"] = registro.get("MtoCancelacionCliente")
+                registro["MtoCancelacionCliente"] = cancelacion_hoy
         return registros
     finally:
         if cursor is not None:

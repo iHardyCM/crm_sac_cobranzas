@@ -9,6 +9,9 @@ Reglas de Hardy (23/12/2026):
   - Si el cliente paga solo la cuota más atrasada y esa cuota con cargos es menor a S/ 100,
     se cobra completa, sin descuento.
   - Si paga las cuotas que cubre la contención, se cobra el monto del banco.
+  - Si con las cuotas que paga termina el crédito (son las últimas), se cobra la CANCELACIÓN, no la campaña
+    de cuota. Si paga solo una parte, esa cuota lleva el descuento de campaña.
+    Cancelación = saldo capital de hoy × (1 − % cancelación); si no hubo pagos es el monto del banco.
   - En los demás casos: capital de las cuotas × (1 − % campaña).
   - Nunca se propone más que el total de las cuotas con cargos.
 
@@ -61,11 +64,12 @@ def descuento_campana(texto):
 
 def calcular_contencion(capital, total, cuota_inicial, monto, monto_cancelacion=None, pct_campana=None,
                         pct_campana_100=None, pct_cancelacion=None, cuotas_aprobadas=None,
-                        cuotas_pagadas=None, seguro=None):
+                        cuotas_pagadas=None, seguro=None, saldo_capital=None):
     """capital y total: CT 1..3 (solo capital) y CT k + CT k1..k5 (con cargos), de la más atrasada en adelante.
 
     cuotas_pagadas: las de la asignación; sirve para saber si el cliente avanzó de cuota desde entonces.
-    seguro: CT 11, CT 21, CT 31."""
+    seguro: CT 11, CT 21, CT 31.
+    saldo_capital: SdoCapital del SAC; hace falta cuando debe más cuotas de las tres que detalla."""
     capitales, totales = [], []
     for capital_k, total_k in zip(capital, total):
         capital_k = _decimal(capital_k)
@@ -84,14 +88,32 @@ def calcular_contencion(capital, total, cuota_inicial, monto, monto_cancelacion=
     def con_descuento(valor, descuento):
         return valor * (100 - descuento) / 100
 
-    estado, cantidad, descuento = "SIN_DATO", None, None
+    aprobadas, pagadas = _decimal(cuotas_aprobadas), _decimal(cuotas_pagadas)
+    pendientes = int(aprobadas) - inicial + 1 if aprobadas is not None and inicial is not None else None
+    avanzo = pagadas is not None and inicial is not None and inicial > int(pagadas) + 1
+    # cierre: cuántas de las cuotas detalladas terminan el crédito (None si debe más de las que trae el SAC).
+    cierre = len(capitales) if capitales and pendientes is not None and pendientes <= len(capitales) else None
+
+    pct_cancelar = descuento_capital(pct_cancelacion)
+    saldo = _decimal(saldo_capital) or (sum(capitales) if cierre else None)
+    monto_cancelar = None
+    if pct_cancelar is not None and saldo:
+        monto_cancelar = con_descuento(saldo, pct_cancelar)
+        if cancelacion and abs(monto_cancelar - cancelacion) <= TOLERANCIA:
+            monto_cancelar = cancelacion
+    elif cancelacion and cancelacion > 0 and not avanzo:
+        monto_cancelar = cancelacion
+
+    monto_banco = monto
+    estado, cantidad, descuento, motivo = "SIN_DATO", None, None, None
     if monto is not None and monto > 0 and capitales:
         estado = "NO_CUADRA"
         if cancelacion and abs(cancelacion - monto) <= TOLERANCIA:
-            estado, descuento = "CANCELACION", descuento_capital(pct_cancelacion)
-            aprobadas = _decimal(cuotas_aprobadas)
-            pendientes = int(aprobadas) - inicial + 1 if aprobadas is not None and inicial is not None else None
-            cantidad = pendientes if pendientes and pendientes >= len(capitales) else len(capitales)
+            estado, descuento, cantidad = "CANCELACION", pct_cancelar, pendientes or len(capitales)
+            if monto_cancelar is None:
+                estado, cantidad = "YA_PAGO", None
+            elif abs(monto_cancelar - monto) > TOLERANCIA:
+                monto, motivo = monto_cancelar, "RECALCULADA"
         else:
             for k in range(1, len(capitales) + 1):
                 for opcion in (campana, campana_100):
@@ -100,19 +122,23 @@ def calcular_contencion(capital, total, cuota_inicial, monto, monto_cancelacion=
                         break
                 if cantidad:
                     break
-            pagadas = _decimal(cuotas_pagadas)
-            if estado == "NO_CUADRA" and pagadas is not None and inicial is not None and inicial > int(pagadas) + 1:
+            if estado == "NO_CUADRA" and avanzo:
                 estado = "YA_PAGO"
 
     # Si no paga justo lo que cubre la contención, el descuento es el que cuadró o el del cliente.
     descuento_cuota = descuento if estado == "CAMPANA" else campana
+    if estado == "CAMPANA" and cantidad == cierre and monto_cancelar is not None:
+        # El banco puso campaña de cuota, pero son las últimas: pagarlas termina el crédito.
+        estado, descuento, monto, motivo = "CANCELACION", pct_cancelar, monto_cancelar, "ULTIMAS_CUOTAS"
     propuestas = []
     for k in range(1, len(capitales) + 1):
         total_k = sum(totales[:k])
         if k == 1 and total_k < CUOTA_SIN_DESCUENTO_MENOR_A:
             regla, propuesto = "COMPLETA", total_k
-        elif k == cantidad and estado in ("CAMPANA", "CANCELACION"):
-            regla, propuesto = estado, monto
+        elif k == cierre and monto_cancelar is not None:
+            regla, propuesto = "CANCELACION", monto_cancelar
+        elif k == cantidad and estado == "CAMPANA":
+            regla, propuesto = "CAMPANA", monto
         elif descuento_cuota is not None:
             regla = "DESCUENTO" if descuento_cuota > 0 else "SIN_CAMPANA"
             propuesto = con_descuento(sum(capitales[:k]), descuento_cuota)
@@ -139,6 +165,8 @@ def calcular_contencion(capital, total, cuota_inicial, monto, monto_cancelacion=
     for k, (capital_k, total_k) in enumerate(zip(capitales, totales)):
         if total_k < CUOTA_SIN_DESCUENTO_MENOR_A:
             regla, cobro = "COMPLETA", total_k
+        elif cierre == 1 and monto_cancelar is not None:
+            regla, cobro = "CANCELACION", min(monto_cancelar, total_k)
         elif descuento_cuota is not None:
             regla = "DESCUENTO" if descuento_cuota > 0 else "SIN_CAMPANA"
             cobro = min(con_descuento(capital_k, descuento_cuota), total_k)
@@ -154,11 +182,21 @@ def calcular_contencion(capital, total, cuota_inicial, monto, monto_cancelacion=
             "descuento": float(descuento_cuota) if regla == "DESCUENTO" else 0.0 if cobro is not None else None,
             "cobrar_sola": float(_redondear(cobro)) if cobro is not None else None,
             "regla": regla,
-            "contener": detalle[k]["pago"] if k < len(detalle) else None,
+            "contener": detalle[k]["pago"] if k < len(detalle) and estado == "CAMPANA" else None,
+            "cancelar": float(_redondear(con_descuento(capital_k, pct_cancelar)))
+            if pct_cancelar is not None and monto_cancelar is not None else None,
         })
     return {
         "estado": estado,
         "monto": float(_redondear(monto)) if monto is not None else None,
+        "monto_banco": float(_redondear(monto_banco)) if monto_banco is not None else None,
+        "motivo_cancelacion": motivo,
+        "cancelacion": {
+            "monto": float(_redondear(monto_cancelar)),
+            "descuento": float(pct_cancelar) if pct_cancelar is not None else None,
+            "cuotas": pendientes,
+            "numeros": [inicial + k for k in range(cierre)] if cierre else [],
+        } if monto_cancelar is not None and capitales else None,
         "cuotas": cantidad,
         "descuento": float(descuento) if descuento is not None else None,
         "numeros": [inicial + k for k in range(cantidad)] if cantidad and inicial is not None else [],

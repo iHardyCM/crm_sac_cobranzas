@@ -60,6 +60,29 @@ class ContencionGrupalTest(unittest.TestCase):
         for q in r["desglose"]:
             self.assertAlmostEqual(q["capital"] + q["seguro"] + q["otros_cargos"], q["total"], 2)
 
+    def test_ultimas_cuotas_se_cobran_como_cancelacion(self):
+        # Debe la 7 y la 8 de 8; el banco puso campaña de cuota por las dos.
+        r = calcular_contencion([277.57, 293.12], [386.38, 381.09], 7, 313.8795, 399.483, "45% Capital", "50% Capital",
+                                "30% Capital", 8, cuotas_pagadas=6)
+        self.assertEqual((r["estado"], r["motivo_cancelacion"], r["monto"], r["monto_banco"]),
+                         ("CANCELACION", "ULTIMAS_CUOTAS", 399.48, 313.88))
+        self.assertEqual(montos(r), [(1, 152.66, "DESCUENTO"), (2, 399.48, "CANCELACION")])
+        # Si el banco solo pide la 7, se contiene con la 7 y las dos juntas siguen siendo cancelación.
+        r = calcular_contencion([277.57, 293.12], [386.38, 381.09], 7, 152.6635, 399.483, "45% Capital", None,
+                                "30% Capital", 8, cuotas_pagadas=6)
+        self.assertEqual((r["estado"], r["cuotas"]), ("CAMPANA", 1))
+        self.assertEqual(montos(r)[1], (2, 399.48, "CANCELACION"))
+
+    def test_ultima_cuota_sola_es_cancelacion(self):
+        r = calcular_contencion([293.12], [381.09], 8, 161.216, 205.184, "45% Capital", None, "30% Capital", 8, cuotas_pagadas=7)
+        self.assertEqual(montos(r), [(1, 205.18, "CANCELACION")])
+        self.assertEqual(r["desglose"][0]["cobrar_sola"], 205.18)
+
+    def test_cancelacion_se_recalcula_si_pago_despues(self):
+        r = calcular_contencion([598.98], [1018.53], 6, 463.944, 463.944, "40% capital", None, "40% capital", 6,
+                                cuotas_pagadas=4, saldo_capital=598.98)
+        self.assertEqual((r["estado"], r["motivo_cancelacion"], r["monto"]), ("CANCELACION", "RECALCULADA", 359.39))
+
     def test_sin_descuento_legible_no_propone(self):
         r = calcular_contencion([200], [250], 1, 110, None, "100% Intereses")
         self.assertEqual(montos(r), [(1, None, "SIN_REGLA")])

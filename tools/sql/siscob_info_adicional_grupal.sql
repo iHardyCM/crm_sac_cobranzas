@@ -95,6 +95,8 @@ SELECT B.*,
         WHEN B.EN_SAC = 0 THEN 'NO ESTA EN SAC'
         WHEN ISNULL(B.MONTO, 0) <= 0 OR B.C1 <= 0 THEN 'SIN DATO'
         WHEN ABS(B.CANCELACION - B.MONTO) <= 0.02 THEN 'CANCELACION'
+        /* Si con esas cuotas termina el crédito, se cobra la cancelación, no la campaña de cuota */
+        WHEN B.ULT + M.K - 1 >= B.APROBADAS AND B.CANCELACION > 0 THEN 'CANCELACION'
         WHEN M.K IS NOT NULL THEN 'CAMPANA'
         WHEN B.ULT > B.PAGADAS + 1 THEN 'YA PAGO CUOTAS'   /* avanzó de cuota desde la asignación */
         ELSE 'NO CUADRA' END,
@@ -173,7 +175,8 @@ SELECT
     PCT_CANCELACION         = CAST(G.[% Cancelación Cliente] AS VARCHAR(15)),
     MTO_CANC_CLIENTE        = CAST(CEILING(G.[Mto CancelacionCliente]) AS VARCHAR(15)),
     MTO_CANC_GRUPO          = CAST(CEILING(G.[Mto CancelacionGrupo]) AS VARCHAR(15)),
-    CONTENER_MONTO          = CAST(CEILING(G.[Mto_Sdo_paraContener_DESC%]) AS VARCHAR(15)),
+    CONTENER_MONTO          = CAST(CEILING(CASE WHEN C.ESTADO = 'CANCELACION' THEN G.[Mto CancelacionCliente]
+                                ELSE G.[Mto_Sdo_paraContener_DESC%] END) AS VARCHAR(15)),
     CONTENER_CUOTAS         = CAST(CASE C.ESTADO
                                 WHEN 'CANCELACION' THEN 'ES LA CANCELACION DEL CREDITO'
                                 WHEN 'CAMPANA' THEN CASE C.K
@@ -190,6 +193,8 @@ SELECT
                               END AS VARCHAR(80)),
     CONTENER_SOLO_UNA       = CAST(CASE
                                 WHEN C.C1 > 0 AND C.T1 < 100 THEN 'CUOTA ' + CAST(C.ULT AS VARCHAR(5)) + ': ' + CAST(C.T1 AS VARCHAR(15)) + ' SIN DSCTO'
+                                WHEN C.C1 > 0 AND C.ULT >= C.APROBADAS AND C.CANCELACION > 0 THEN 'CUOTA ' + CAST(C.ULT AS VARCHAR(5)) + ': '
+                                     + CAST(CAST(C.CANCELACION AS DECIMAL(18,2)) AS VARCHAR(15)) + ' CANCELA'
                                 WHEN C.C1 > 0 AND C.DSCTO IS NOT NULL THEN 'CUOTA ' + CAST(C.ULT AS VARCHAR(5)) + ': '
                                      + CAST(CAST(C.C1 * (100 - C.DSCTO) / 100 AS DECIMAL(18,2)) AS VARCHAR(15))
                                      + CASE WHEN C.DSCTO > 0 THEN ' CON DSCTO' ELSE ' CAPITAL' END END AS VARCHAR(60))

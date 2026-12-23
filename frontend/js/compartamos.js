@@ -465,12 +465,20 @@ function resumenCobroGrupalCRM(c) {
     return primera && numeroValido(primera.cobrar_sola) !== null ? `Cuota ${primera.numero}: ${money(primera.cobrar_sola)}` : "Ver desglose";
 }
 
+// La cancelación se ofrece cuando el SAC detalla todas las cuotas que faltan, o cuando es el monto del banco.
+function cancelacionGrupalCRM(c) {
+    const cancela = c?.cancelacion;
+    return cancela && (cancela.numeros?.length || c.estado === "CANCELACION") ? cancela : null;
+}
+
 function cifraCobroGrupalCRM(c) {
-    const monto = montoContenerCRM(c);
+    const cancela = cancelacionGrupalCRM(c);
+    const monto = c.estado === "CAMPANA" ? montoContenerCRM(c) : null;
     const primera = c.desglose?.[0] || {};
     const lineas = [];
-    if (monto !== null) lineas.push([monto, c.estado === "CANCELACION" ? "Cancela el crédito" : c.cuotas > 1 ? `Contener: cuotas ${c.numeros.join(" y ")}` : `Contener: cuota ${c.numeros[0]}`]);
-    if (numeroValido(primera.cobrar_sola) !== null && !(monto !== null && c.cuotas === 1)) lineas.push([primera.cobrar_sola, `Si paga solo la ${primera.numero}`]);
+    if (monto !== null) lineas.push([monto, c.cuotas > 1 ? `Contener: cuotas ${c.numeros.join(" y ")}` : `Contener: cuota ${c.numeros[0]}`]);
+    if (numeroValido(primera.cobrar_sola) !== null && !(monto !== null && c.cuotas === 1)) lineas.push([primera.cobrar_sola, primera.regla === "CANCELACION" ? `Cancela: última cuota, ${primera.numero}` : `Si paga solo la ${primera.numero}`]);
+    if (cancela && primera.regla !== "CANCELACION") lineas.push([cancela.monto, cancela.numeros?.length > 1 ? `Cancela: cuotas ${cancela.numeros.join(" y ")}` : "Cancela el crédito"]);
     return `<div class="crm-ec-cifra is-cobrar"><span>Qué cobrar</span>${lineas.map(([valor, nombre]) => `<small><b>${h(money(valor))}</b> ${h(nombre)}</small>`).join("") || "<small>Ver desglose</small>"}</div>`;
 }
 
@@ -479,19 +487,25 @@ function renderDesgloseCuotasCRM(item = {}) {
     if (!c) return "";
     if (!c.disponible) return c.motivo ? `<p class="crm-pagar-nota">${h(c.motivo)}</p>` : "";
     const cuotas = c.desglose || [];
-    const contener = montoContenerCRM(c);
+    const contener = c.estado === "CAMPANA" ? montoContenerCRM(c) : null;
+    const cancela = cancelacionGrupalCRM(c);
+    const listaCancela = cancela?.numeros?.length > 1 ? `las cuotas <b>${h(cancela.numeros.join(" y "))}</b>` : cancela?.numeros?.length === 1 ? `la cuota <b>${h(cancela.numeros[0])}</b>` : "todo lo pendiente";
     const pct = valor => `${format(valor)}%`;
     const mensajes = {
         CAMPANA: c.cuotas > 1
             ? `La contención del banco es <b>${money(c.monto)}</b> por las cuotas <b>${h(c.numeros.join(" y "))} juntas</b>. No es por una sola cuota.`
             : `La contención del banco es <b>${money(c.monto)}</b> y cubre solo la cuota <b>${h(c.numeros[0])}</b>.`,
-        CANCELACION: `El monto del banco, <b>${money(c.monto)}</b>, <b>cancela el crédito completo</b>. No es la campaña de una cuota.`,
+        CANCELACION: {
+            ULTIMAS_CUOTAS: `Son las últimas: si paga ${listaCancela}, <b>cancela el crédito</b> y se cobra <b>${money(c.monto)}</b>, no la campaña de cuota (${money(c.monto_banco)}).`,
+            RECALCULADA: `Si paga ${listaCancela}, <b>cancela el crédito</b> con <b>${money(c.monto)}</b>. El monto del banco (${money(c.monto_banco)}) cambió porque hubo pagos después de la asignación.`,
+        }[c.motivo_cancelacion] || `El monto del banco, <b>${money(c.monto)}</b>, <b>cancela el crédito completo</b> (${listaCancela}). No es la campaña de una cuota.`,
         YA_PAGO: `El cliente pagó cuotas después de la asignación: pasó de la cuota ${h(c.cuotas_pagadas_asignacion + 1)} a la ${h(cuotas[0].numero)}. El monto del banco (${money(c.monto)}) <b>ya no aplica</b>.`,
         NO_CUADRA: `El monto del banco (${money(c.monto)}) no cuadra con las cuotas de hoy; pudo haber un pago parcial. <b>Valídalo antes de cobrarlo.</b>`,
         SIN_DATO: "La asignación no trae monto para contener en esta operación.",
     };
     const regla = q => ({
         COMPLETA: "Completa: debe menos de S/ 100",
+        CANCELACION: "Es la última: cancelación",
         DESCUENTO: `Capital − ${pct(q.descuento)}`,
         SIN_CAMPANA: "Capital completo, sin campaña",
         SIN_REGLA: "Sin campaña legible",
@@ -505,6 +519,7 @@ function renderDesgloseCuotasCRM(item = {}) {
         <td><b>${money(q.total)}</b></td>
         <td class="crm-desglose-sola"><b>${numeroValido(q.cobrar_sola) !== null ? money(q.cobrar_sola) : "—"}</b><small>${h(regla(q))}</small></td>
         ${contener !== null ? `<td class="crm-desglose-contener">${numeroValido(q.contener) !== null ? `<b>${money(q.contener)}</b>` : "—"}</td>` : ""}
+        ${cancela ? `<td class="crm-desglose-cancelar">${numeroValido(q.cancelar) !== null ? money(q.cancelar) : "—"}</td>` : ""}
     </tr>`).join("");
     const faltan = (numeroValido(c.cuotas_vencidas) || 0) - cuotas.length;
     const notas = [
@@ -515,9 +530,9 @@ function renderDesgloseCuotasCRM(item = {}) {
         <h4>Cuánto cobrar por cuota</h4>
         <p class="crm-desglose-mensaje is-${attr(String(c.estado).toLowerCase())}">${mensajes[c.estado] || ""}</p>
         <div class="crm-desglose-scroll"><table class="crm-ec-tabla crm-desglose-tabla">
-            <thead><tr><th scope="col">Cuota</th><th scope="col">Capital</th><th scope="col">Seguro</th><th scope="col">Intereses y otros</th><th scope="col">Total que debe</th><th scope="col">Si paga solo esa cuota</th>${contener !== null ? `<th scope="col">${c.estado === "CANCELACION" ? "Para cancelar" : "Para contener"}</th>` : ""}</tr></thead>
+            <thead><tr><th scope="col">Cuota</th><th scope="col">Capital</th><th scope="col">Seguro</th><th scope="col">Intereses y otros</th><th scope="col">Total que debe</th><th scope="col">Si paga solo esa cuota</th>${contener !== null ? `<th scope="col">Para contener</th>` : ""}${cancela ? `<th scope="col">Si cancela todo${tieneValor(cancela.descuento) ? `<small>Capital − ${pct(cancela.descuento)}</small>` : ""}</th>` : ""}</tr></thead>
             <tbody>${filas}</tbody>
-            <tfoot><tr><th scope="row">Total</th><td>${money(suma("capital"))}</td><td>${money(suma("seguro"))}</td><td>${money(suma("otros_cargos"))}</td><td><b>${money(suma("total"))}</b></td><td></td>${contener !== null ? `<td class="crm-desglose-contener"><b>${money(contener)}</b></td>` : ""}</tr></tfoot>
+            <tfoot><tr><th scope="row">Total</th><td>${money(suma("capital"))}</td><td>${money(suma("seguro"))}</td><td>${money(suma("otros_cargos"))}</td><td><b>${money(suma("total"))}</b></td><td></td>${contener !== null ? `<td class="crm-desglose-contener"><b>${money(contener)}</b></td>` : ""}${cancela ? `<td class="crm-desglose-cancelar"><b>${money(cancela.monto)}</b></td>` : ""}</tr></tfoot>
         </table></div>
         ${notas ? `<p class="crm-desglose-nota">${h(notas)}</p>` : ""}
     </section>`;
@@ -918,7 +933,7 @@ function renderContencionIntegrantesCRM(cronograma) {
         }[c.estado];
         const detalle = (c.detalle || []).filter(d => numeroValido(d.pago) !== null).map(d => `N.° ${format(d.numero)}: ${money(d.pago)}`).join(" + ");
         const una = (c.propuestas || [])[0];
-        const reglaUna = una ? { COMPLETA: "completa, sin descuento", CAMPANA: "contención", CANCELACION: "cancelación", DESCUENTO: "con descuento", SIN_CAMPANA: "capital, sin campaña" }[una.regla] || "" : "";
+        const reglaUna = una ? { COMPLETA: "completa, sin descuento", CAMPANA: "contención", CANCELACION: "cancela el crédito", DESCUENTO: "con descuento", SIN_CAMPANA: "capital, sin campaña" }[una.regla] || "" : "";
         return `<tr>
         <th scope="row" data-label="Integrante"><strong>${h(item.nombre)}</strong><span>${h(item.dni)}</span></th>
         <td data-label="Contención del banco" class="numero"><b>${money(c.monto)}</b></td>

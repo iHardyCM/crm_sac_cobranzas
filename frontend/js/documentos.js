@@ -799,7 +799,7 @@ function actualizarAyudaContencion() {
         const detalle = varias ? `: ${contencion.detalle.map(item => `cuota ${item.numero} ${money(item.pago)}`).join(" + ")}` : "";
         banco = `La contención del banco (${money(contencion.monto)}) cubre ${varias ? "las cuotas" : "la cuota"} ${cuotas}${varias ? " juntas" : ""}${detalle}.`;
     } else if (contencion.estado === "CANCELACION") {
-        banco = `El monto del banco (${money(contencion.monto)}) es la cancelación del crédito, no la campaña de una cuota. Si paga todo, usa el Convenio de Cancelación.`;
+        banco = `Pagar todo lo pendiente cancela el crédito: ${money(contencion.monto)}. Para eso usa el Convenio de Cancelación.`;
     } else if (contencion.estado === "YA_PAGO") {
         banco = `El cliente pagó cuotas después de la asignación: el monto del banco (${money(contencion.monto)}) ya no aplica. Cobra según la cuota pendiente.`;
     } else if (contencion.estado === "NO_CUADRA") {
@@ -811,7 +811,7 @@ function actualizarAyudaContencion() {
     const reglas = {
         COMPLETA: "se cobra completa, sin descuento, porque es menor a S/ 100",
         CAMPANA: "monto de contención del banco",
-        CANCELACION: "monto de cancelación del banco",
+        CANCELACION: "son las últimas cuotas: es la cancelación, usa el Convenio de Cancelación",
         DESCUENTO: "capital con el descuento de la campaña",
         SIN_CAMPANA: "capital completo, sin campaña",
     };

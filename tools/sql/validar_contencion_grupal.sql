@@ -86,6 +86,8 @@ SELECT B.*,
         WHEN B.EN_SAC = 0 THEN 'NO ESTA EN SAC'
         WHEN ISNULL(B.MONTO, 0) <= 0 OR B.C1 <= 0 THEN 'SIN DATO'
         WHEN ABS(B.CANCELACION - B.MONTO) <= 0.02 THEN 'CANCELACION'
+        /* Si con esas cuotas termina el crédito, se cobra la cancelación, no la campaña de cuota */
+        WHEN B.ULT + M.K - 1 >= B.APROBADAS AND B.CANCELACION > 0 THEN 'CANCELACION'
         WHEN M.K IS NOT NULL THEN 'CAMPANA'
         WHEN B.ULT > B.PAGADAS + 1 THEN 'YA PAGO CUOTAS'   /* avanzó de cuota desde la asignación */
         ELSE 'NO CUADRA' END,

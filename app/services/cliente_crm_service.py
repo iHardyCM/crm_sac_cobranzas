@@ -1160,7 +1160,7 @@ def construir_cronograma_cuotas(
             monto=grupal.get("mto_contencion"), monto_cancelacion=grupal.get("mto_cancelacion"),
             pct_campana=grupal.get("pct_campana"), pct_campana_100=grupal.get("pct_campana_100"),
             pct_cancelacion=grupal.get("pct_cancelacion"), cuotas_aprobadas=grupal.get("cuotas_aprobadas"),
-            cuotas_pagadas=grupal.get("cuotas_pagadas"),
+            cuotas_pagadas=grupal.get("cuotas_pagadas"), saldo_capital=numero(valor_columna(indice, "SdoCapital")),
         )
         integrantes[-1]["_ubicacion"] = ubicacion[-1]
     if sin_ubicacion:
@@ -2184,6 +2184,7 @@ def aplicar_contencion_grupal(operaciones: List[Dict[str, Any]], filas_sac: Opti
             pct_campana=dato("pct_campana"), pct_campana_100=dato("pct_campana_100"),
             pct_cancelacion=dato("pct_cancelacion"), cuotas_aprobadas=dato("cuotas_aprobadas"),
             cuotas_pagadas=dato("cuotas_pagadas"), seguro=[cargos[0] for cargos in lectura["cargos"]],
+            saldo_capital=numero(valor_columna(sac[clave], "SdoCapital")),
         )
         producto = texto(dato("producto_camp"))
         periodo = re.search(r"(?<!\d)(7|14|28)(?!\d)\s*d[ií]as", producto or "", re.IGNORECASE)
