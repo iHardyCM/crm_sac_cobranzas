@@ -27,6 +27,7 @@ vm.runInContext(`
         CodCreGrupal: "21201544", NomGrupo: "GRUPO PRUEBA", UltCuotaAtrasada: 8,
     };
     agenciaDestinoCastigo = () => ({nombre: "PUENTE PIEDRA", gerente: "", correoGa: "agencia@compartamos.pe", correoAgencia: ""});
+    var ccOriginal = ccAgenciaOrigenCastigo;
     ccAgenciaOrigenCastigo = () => "";
     textoDesdeHtml = () => "";
     obtenerEncargadoPreview = () => ({nombre: "ENCARGADO"});
@@ -139,6 +140,32 @@ assert.equal(payload(), null);
 elementos.excepcionDocumento.checked = true;
 assert.equal(payload().cancelacion, 1299.99);
 assert.equal(vm.runInContext("montoCampaniaSugerido(0)", context), "");
+
+// Grupal vigente: la agencia destino define destinatarios y la de origen va en copia.
+cartera = "133";
+elementos.cancelacion.value = "450";
+vm.runInContext(`
+    documentoSeleccionado.NomOficina = "CHULUCANAS";
+    agenciasDestinoCastigo = [{agencia: "AGENCIA CHULUCANAS", correo_ga: "ga.origen@compartamos.pe", correo_agencia: "origen@compartamos.pe"}];
+    agenciaDestinoCastigo = () => ({nombre: "AGENCIA PIURA", gerente: "GERENTE PIURA", correoGa: "ga.destino@compartamos.pe", correoAgencia: "destino@compartamos.pe"});
+    ccAgenciaOrigenCastigo = ccOriginal;
+`, context);
+for (const [documento, funcion] of [
+    ["transaccion_cancelacion", "correoCancelacionIndividual"],
+    ["compromiso_cuota_individual", "correoCuotaIndividual"],
+    ["cancelacion_grupal", "correoCancelacionGrupal"],
+    ["compromiso_cuota_grupal", "correoCuotaGrupal"],
+    ["correo_pago_directo_cancelacion", "correoPagoDirectoAgencia"],
+    ["correo_pago_directo_cuota", "correoPagoDirectoAgencia"],
+]) {
+    tipo = documento;
+    assert.ok(vm.runInContext("requiereAgenciaDestino()", context), documento);
+    const enviado = correo(funcion);
+    assert.match(enviado.destinatarios, /ga\.destino@.*destino@.*supervisor2\.compartamos@biznescob\.pe/, documento);
+    assert.doesNotMatch(enviado.destinatarios, /origen@/, documento);
+    assert.match(enviado.cc, /ga\.origen@.*origen@/, documento);
+    assert.match(enviado.html, /agencia PIURA/i, documento);
+}
 
 // Tras un PDF real, volver al borrador debe restaurar los márgenes de la hoja (propias conserva su PDF).
 const clases = new Set();

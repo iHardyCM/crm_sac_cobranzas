@@ -623,6 +623,11 @@ function contextoPreviewPropia() {
 }
 
 
+function requiereAgenciaDestino() {
+    return esDocumentoCastigoCorreo() || esDocumentoVigenteIndividual() || esCarteraVigenteGrupal();
+}
+
+
 function esDocumentoCastigoFormatos() {
     return (document.getElementById("documentoTipo")?.value || "").endsWith("_formatos");
 }
@@ -672,13 +677,12 @@ function actualizarModoDocumento() {
     document.getElementById("inicialCastigoBox")?.classList.toggle("hidden", !usaCronogramaSIP);
     document.getElementById("cuotaPagoCastigoBox")?.classList.toggle("hidden", (!esCastigoAcuerdo || esUnPago) && !usaCronogramaSIP);
     document.getElementById("fechasCuotasCastigoBox")?.classList.toggle("hidden", (!esCastigoAcuerdo || (!esArmadas && !esCuotas)) && !usaCronogramaSIP);
-    const requiereAgenciaDestino = esDocumentoCastigoCorreo() || esDocumentoVigenteIndividual();
-    document.getElementById("agenciaDestinoCastigoBox")?.classList.toggle("hidden", !requiereAgenciaDestino);
+    document.getElementById("agenciaDestinoCastigoBox")?.classList.toggle("hidden", !requiereAgenciaDestino());
     const generacionGrid = document.querySelector(".documentos-generate-grid");
     generacionGrid?.classList.toggle("castigo-mail-grid", esDocumentoCastigoCorreo());
     generacionGrid?.classList.toggle("castigo-acuerdo-grid", esCastigoAcuerdo);
     generacionGrid?.classList.toggle("castigo-un-pago-grid", esCastigoAcuerdo && esUnPago);
-    generacionGrid?.classList.toggle("vigente-individual-grid", esDocumentoVigenteIndividual());
+    generacionGrid?.classList.toggle("vigente-individual-grid", esDocumentoVigenteIndividual() || esDocumentoCuotaIndividualGrupal());
     generacionGrid?.classList.toggle("mibanco-cuotas-grid", usaCronogramaSIP);
     const cuotasLabel = document.getElementById("cuotasCastigoBox");
     if (cuotasLabel?.firstChild) cuotasLabel.firstChild.textContent = esArmadas ? "Cantidad de pagos\n" : "Cantidad de cuotas\n";
@@ -1142,6 +1146,7 @@ function seleccionarDocumento(index) {
         document.getElementById("deudaTotal").textContent = money(esDocumentoCuotaGrupal() ? totalCuotaGrupo() : totalDeudaGrupo());
         pintarEncargadosParticipantes();
         pintarMontosGrupales();
+        cargarAgenciasDestinoCastigo();
         actualizarCondonacion();
         pintarPreviewDocumento();
         return;
@@ -1165,7 +1170,7 @@ function seleccionarDocumento(index) {
     const cuotas = document.getElementById("cuotasCastigo");
     if (cuotas && esDocumentoCastigoAcuerdo()) cuotas.value = cuotas.value || "1";
     autocompletarPagosCastigo(true);
-    if (esDocumentoCastigoCorreo() || esDocumentoVigenteIndividual()) {
+    if (requiereAgenciaDestino()) {
         cargarAgenciasDestinoCastigo();
     }
 
@@ -2490,6 +2495,8 @@ function correoPagoDirectoAgencia() {
     const pago = montoCorreoActual();
     const cuota = nroCuotaDocumento(documentoSeleccionado);
     const agencia = agenciaDocumento(documentoSeleccionado);
+    const destino = agenciaDestinoCastigo();
+    const agenciaPago = agenciaSinPrefijo(destino.nombre);
     const cliente = nombreClienteCorreo();
     const dni = dniClienteCorreo();
     const tipo = esCorreoCuota() ? "CUOTA" : "CANCELACIÓN";
@@ -2502,7 +2509,7 @@ function correoPagoDirectoAgencia() {
             parrafoCorreo(`a. Recepcionar pago e ingresarlo al código del grupo N° ${creditoGrupoCorreo()}.`),
             parrafoCorreo(`b. Luego Auxiliar de operaciones, abonar a la cuenta del cliente N° ${cuentaClienteCorreo()}.`),
             parrafoCorreo(`El pago lo realizará en la AGENCIA DE ORIGEN ${agencia}.`),
-            parrafoCorreo(`El pago lo realizará en la agencia ${agencia}.`),
+            parrafoCorreo(`El pago lo realizará en la agencia ${agenciaPago}.`),
             parrafoCorreo(`* Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco. * (${fechaCortaHoy()})`),
             parrafoCorreo("- FOTO SAC"),
         ]
@@ -2513,13 +2520,13 @@ function correoPagoDirectoAgencia() {
             parrafoCorreo(`a. Ingresarlo al código del grupo N° ${creditoGrupoCorreo()}.`),
             parrafoCorreo(`b. Auxiliar de operaciones, abonar a la cuenta del cliente N° ${cuentaClienteCorreo()}.`),
             parrafoCorreo(`AGENCIA DE ORIGEN ${agencia}.`),
-            parrafoCorreo(`El pago lo realizará en la agencia ${agencia}.`),
+            parrafoCorreo(`El pago lo realizará en la agencia ${agenciaPago}.`),
             parrafoCorreo(`* Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco. * (${fechaCortaHoy()})`),
             parrafoCorreo("- FOTO SAC"),
         ];
 
     return correoConHtml({
-        ...correoBase(),
+        ...correoBaseAgenciaDestino(destino),
         asunto,
     }, cuerpo.join(""));
 }
@@ -2529,6 +2536,7 @@ function correoPagoDirectoSectorista() {
     const pago = montoCorreoActual();
     const cuota = nroCuotaDocumento(documentoSeleccionado);
     const agencia = agenciaDocumento(documentoSeleccionado);
+    const agenciaPago = agenciaSinPrefijo(agenciaDestinoCastigo().nombre);
     const cliente = nombreClienteCorreo();
     const dni = dniClienteCorreo();
     const grupo = documentoSeleccionado?.NomGrupo || "GRUPO";
@@ -2544,7 +2552,7 @@ function correoPagoDirectoSectorista() {
             parrafoCorreo(`a. Recepcionar pago e ingresarlo al código del grupo N° ${creditoGrupoCorreo()}.`),
             parrafoCorreo(`b. Luego Auxiliar de operaciones, abonar a la cuenta del cliente N° ${cuentaClienteCorreo()}.`),
             parrafoCorreo(`AGENCIA DE ORIGEN ${agencia}.`),
-            parrafoCorreo(`El pago lo realizó en la agencia ${agencia}.`),
+            parrafoCorreo(`El pago lo realizó en la agencia ${agenciaPago}.`),
             parrafoCorreo(`* Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco. * (${fechaCortaHoy()})`),
             parrafoCorreo("- FOTO SAC"),
         ]
@@ -2685,19 +2693,21 @@ function correoCancelacionGrupal() {
     const totalPago = totalPagoGrupo();
     const grupo = documentoSeleccionado.NomGrupo || "GRUPO";
     const credito = documentoSeleccionado.CodCreGrupal || documentoSeleccionado.CodigoGrupo || "";
+    const destino = agenciaDestinoCastigo();
     const html = [
         parrafoCorreo("Buen Día"),
-        parrafoCorreo("Estimado (a)"),
+        parrafoCorreo(`Estimado (a) ${destino.gerente || ""}`.trim()),
         parrafoCorreo("Se reporta clientes de cartera Vigente - CSM que se acogen a campaña de cancelación."),
         parrafoCorreo("Una vez concluida la operación los clientes solicitarán su constancia de cancelación de crédito."),
         parrafoCorreo(`Agradeceré tu apoyo en atender el pago del grupo ${grupo}, que realizará la CANCELACIÓN DE SU CRÉDITO GRUPAL ${credito}.`),
         parrafoCorreo(`La persona encargada del pago y firma de convenio es ${encargado.nombre}, con el importe de S/. ${moneyNumber(totalPago)}.`),
+        parrafoCorreo(`El pago se realizará en la AGENCIA ${agenciaSinPrefijo(destino.nombre)}.`),
         parrafoCorreo("Agradeceré que, una vez realizada la firma, se envíen los documentos escaneados a la agencia de origen para cumplir con el procedimiento correspondiente."),
         parrafoCorreo("Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco."),
         tablaItfCorreo(totalPago),
     ].join("");
     return correoConHtml({
-        ...correoBase(),
+        ...correoBaseAgenciaDestino(destino),
         asunto: `MITIGACION_CSM_CANCELACION_VIGENTE GRUPAL_${grupo}_${credito}`,
     }, html);
 }
@@ -2708,19 +2718,21 @@ function correoCuotaGrupal() {
     const totalPago = totalPagoGrupo();
     const grupo = documentoSeleccionado.NomGrupo || "GRUPO";
     const credito = documentoSeleccionado.CodCreGrupal || documentoSeleccionado.CodigoGrupo || "";
+    const destino = agenciaDestinoCastigo();
     const html = [
         parrafoCorreo("Buen Día"),
-        parrafoCorreo("Estimado (a)"),
+        parrafoCorreo(`Estimado (a) ${destino.gerente || ""}`.trim()),
         parrafoCorreo(`Se reporta clientes de cartera Vigente - CSM que se acogen a campaña de cuota. Agradeceré tu apoyo en atender el pago del grupo ${grupo}.`),
         parrafoCorreo(`Realizarán el pago de su cuota del crédito ${credito} según lo detallado en el cuadro.`),
         parrafoCorreo(`La persona encargada del pago y firma de convenio es ${fiador.nombre}, con el importe de S/. ${moneyNumber(totalPago)}, el cual deberá abonarse al crédito individual de cada integrante según lo detallado.`),
+        parrafoCorreo(`El pago se realizará en la AGENCIA ${agenciaSinPrefijo(destino.nombre)}.`),
         parrafoCorreo("Luego direccionar al cliente a ventanilla y depositar el pago por aplicar."),
         tablaDetalleGrupoCorreo(true),
         parrafoCorreo("Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco."),
         tablaItfCorreo(totalPago),
     ].join("");
     return correoConHtml({
-        ...correoBase(),
+        ...correoBaseAgenciaDestino(destino),
         asunto: `MITIGACION CUOTA_CSM_VIGENTE GRUPAL_${grupo}_${credito}_${valueOrDash(documentoSeleccionado.CodigoGrupo)}`,
     }, html);
 }
