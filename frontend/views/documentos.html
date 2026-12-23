@@ -219,7 +219,7 @@
         <div class="documentos-generate-grid">
             <label id="cancelacionBox">
                 Cancelacion a ingresar
-                <input id="cancelacion" type="number" step="0.01" min="0" placeholder="Debe ser mayor al monto minimo">
+                <input id="cancelacion" type="number" step="0.01" min="0" placeholder="Igual o mayor al monto minimo">
             </label>
             <label id="modalidadCastigoBox" class="hidden">
                 Modalidad
@@ -309,7 +309,7 @@
         </div>
 
         <div class="documentos-rule">
-            La cancelacion debe ser mayor al <strong>Mto CancelacionCliente</strong> obtenido de la consulta SQL. Marca <strong>Excepcion</strong> solo si se permitira un monto menor. Las fechas se generan con la fecha del dia.
+            La cancelacion debe ser igual o mayor al <strong>Mto CancelacionCliente</strong> obtenido de la consulta SQL. Marca <strong>Excepcion</strong> solo si se permitira un monto menor. Las fechas se generan con la fecha del dia.
         </div>
     </section>
 
@@ -400,7 +400,7 @@
 
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/documentos.js?v=630ee03c61"></script>
+<script src="../js/documentos.js?v=f75a467b48"></script>
 <script src="../js/documentos_selector.js?v=7c60125fcf"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 # documento_service.py
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from pathlib import Path
 from copy import deepcopy
 import re
@@ -1431,6 +1431,11 @@ def obtener_registro_unico(dni=None, operacion=None, codigo_grupo=None, cod_cre_
     return rows[0]
 
 
+def pago_menor_al_minimo(pago, minimo):
+    """Pagar exactamente la campaña es válido; las fracciones de céntimo del mínimo no cuentan."""
+    return pago < minimo.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+
+
 def validar_cancelacion(cancelacion, minimo, excepcion=False):
     monto_cancelacion = decimal_value(cancelacion)
     monto_minimo = decimal_value(minimo, Decimal("0"))
@@ -1438,9 +1443,9 @@ def validar_cancelacion(cancelacion, minimo, excepcion=False):
     if monto_cancelacion is None or monto_cancelacion <= 0:
         raise ValueError("Ingresa un monto de cancelacion valido.")
 
-    if not excepcion and monto_cancelacion <= monto_minimo:
+    if not excepcion and pago_menor_al_minimo(monto_cancelacion, monto_minimo):
         raise ValueError(
-            f"La cancelacion debe ser mayor a S/ {format_money(monto_minimo)} "
+            f"La cancelacion debe ser igual o mayor a S/ {format_money(monto_minimo)} "
             f"(Mto CancelacionCliente de la consulta SQL)."
         )
 
@@ -3552,9 +3557,9 @@ def preparar_contexto_grupal(rows, encargado=None, pagos_grupales=None, excepcio
         deuda = decimal_value(row.get("DeudaTotal"), Decimal("0"))
         pago = pago_por_operacion[operacion_row]
         minimo = decimal_value(row.get("MtoCancelacionCliente"), Decimal("0"))
-        if not excepcion and pago <= minimo:
+        if not excepcion and pago_menor_al_minimo(pago, minimo):
             raise ValueError(
-                f"El monto de la operacion {operacion_row} debe ser mayor a S/ {format_money(minimo)} "
+                f"El monto de la operacion {operacion_row} debe ser igual o mayor a S/ {format_money(minimo)} "
                 f"(Mto CancelacionCliente de la consulta SQL)."
             )
         condonacion = max(deuda - pago, Decimal("0"))
@@ -3682,9 +3687,9 @@ def preparar_contexto_cuota_grupal(rows, fiador=None, pagos_grupales=None, excep
         deuda = decimal_value(row.get("DeudaTotal"), Decimal("0"))
         cuota = calcular_cuota_grupal(row)
         pago = pago_por_operacion[operacion_row]
-        if not excepcion and pago <= cuota:
+        if not excepcion and pago_menor_al_minimo(pago, cuota):
             raise ValueError(
-                f"El monto de la operacion {operacion_row} debe ser mayor a S/ {format_money(cuota)} "
+                f"El monto de la operacion {operacion_row} debe ser igual o mayor a S/ {format_money(cuota)} "
                 "(cuota calculada con CT1 + CT11 + CT12 + CT13 + CT14 + CT15)."
             )
         condonacion = max(deuda - pago, Decimal("0"))

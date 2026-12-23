@@ -100,10 +100,45 @@ for (const [id, documento, funcion, llevaItf] of casosItf) {
     assert.equal(html.includes("ITF APLICADO"), llevaItf);
     if (llevaItf) {
         assert.ok(html.indexOf("ITF APLICADO") > html.indexOf("Sustento"));
-        assert.match(html, /0\.175<\/td><td>0\.18/);
-        assert.match(html, /3500\.175<\/td><td>3500\.18/);
+        assert.match(html, /0\.175<\/td><td>0\.20/);
+        assert.match(html, /3500\.175<\/td><td>3500\.20/);
     }
 }
+
+// ITF del grupo completo: sobre el total. Redondeo a décimas.
+vm.runInContext("totalPagoGrupo = () => 1300", context);
+for (const funcion of ["correoCancelacionGrupal", "correoCuotaGrupal"]) {
+    assert.match(correo(funcion).html, /0\.065<\/td><td>0\.10</);
+    assert.match(correo(funcion).html, /1300\.065<\/td><td>1300\.10</);
+}
+const itf = monto => vm.runInContext(`tablaItfCorreo(${monto})`, context);
+assert.match(itf(3000), /0\.150<\/td><td>0\.20</);
+assert.equal(itf(999.99), "");
+
+// Castigo fraccionado: 2000 en 4 pagos de 500 lleva ITF por el total.
+elementos.modalidadCastigo = {value: "cuotas"};
+elementos.cuotasCastigo = {value: "4"};
+elementos.cancelacion.value = "2000";
+elementos.cuotaPagoCastigo = {value: "500"};
+context.document.querySelector = () => null;
+cartera = "124";
+tipo = "castigo_individual_compromiso";
+assert.match(correo("correoCastigoConvenioCompromiso").html, /2000\.100<\/td><td>2000\.10</);
+
+// Campaña: el monto exacto se acepta, uno menor exige Excepción.
+elementos.excepcionDocumento = {checked: false};
+cartera = "133";
+tipo = "transaccion_cancelacion";
+const payload = () => vm.runInContext('construirPayloadGeneracion("pdf", true)', context);
+vm.runInContext("documentoSeleccionado.MtoCancelacionCliente = 1299.996", context);
+elementos.cancelacion.value = vm.runInContext("montoCampaniaSugerido(1299.996)", context);
+assert.equal(elementos.cancelacion.value, "1300.00");
+assert.equal(payload().cancelacion, 1300);
+elementos.cancelacion.value = "1299.99";
+assert.equal(payload(), null);
+elementos.excepcionDocumento.checked = true;
+assert.equal(payload().cancelacion, 1299.99);
+assert.equal(vm.runInContext("montoCampaniaSugerido(0)", context), "");
 
 // Tras un PDF real, volver al borrador debe restaurar los márgenes de la hoja (propias conserva su PDF).
 const clases = new Set();

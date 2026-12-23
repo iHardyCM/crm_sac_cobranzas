@@ -724,7 +724,7 @@ function actualizarModoDocumento() {
     if (importeHeader) importeHeader.textContent = esDocumentoPropiaSip() ? "Referencia 50 % capital" : esPropia ? "Importe sugerido" : "Monto mínimo";
     const regla = document.querySelector(".documentos-rule");
     if (regla && esDocumentoCuotaGrupal()) {
-        regla.innerHTML = "Cada monto debe ser mayor a la <strong>cuota calculada con cargos</strong>; si es menor, marca <strong>Excepción</strong> antes de generar. Revisa el fiador y la provincia.";
+        regla.innerHTML = "Cada monto debe ser igual o mayor a la <strong>cuota calculada con cargos</strong>; si es menor, marca <strong>Excepción</strong> antes de generar. Revisa el fiador y la provincia.";
     }
     if (regla && esMibanco) {
         regla.innerHTML = "Cada operación debe registrar su <strong>monto a pagar</strong>. El pago debe ser igual o mayor a la campaña de esa operación; marca <strong>Excepción</strong> solo si se permitirá un monto menor.";
@@ -754,7 +754,7 @@ function actualizarModoDocumento() {
     const ayudaMontos = document.getElementById("ayudaMontosGrupales");
     if (ayudaMontos) {
         ayudaMontos.textContent = esDocumentoCuotaGrupal()
-            ? "N° Cuota usa Ult_CuotaAtrasada. La cuota se calcula con CT1 + CT11 + CT12 + CT13 + CT14 + CT15. El monto manual debe ser mayor a la cuota, salvo Excepcion."
+            ? "N° Cuota usa Ult_CuotaAtrasada. La cuota se calcula con CT1 + CT11 + CT12 + CT13 + CT14 + CT15. El monto manual debe ser igual o mayor a la cuota, salvo Excepcion."
             : "La columna Cuenta usa CtaCliente de la consulta SQL. Ingresa el monto a pagar por cada operacion.";
     }
     setSummaryLabels();
@@ -1156,8 +1156,9 @@ function seleccionarDocumento(index) {
     const cancelacion = document.getElementById("cancelacion");
     const minimo = Number(usaCuotaIndividual ? minimoCuotaDocumento(documentoSeleccionado) : documentoSeleccionado.MtoCancelacionCliente || 0);
     if (cancelacion) {
-        cancelacion.min = String(minimo + 0.01);
-        cancelacion.value = esDocumentoCastigoCorreo() ? moneyNumber(documentoSeleccionado.MtoCancelacionCliente) : esDocumentoCuotaIndividual() ? numeroInputValue(minimo) : "";
+        const sugerido = montoCampaniaSugerido(minimo);
+        cancelacion.min = sugerido || "0.01";
+        cancelacion.value = esDocumentoCorreoPagoDirecto() ? "" : sugerido;
         cancelacion.focus();
     }
 
@@ -1315,13 +1316,20 @@ function sincronizarPagosMibanco(forzar = false, origen = "mibanco") {
 }
 
 
+function montoCampaniaSugerido(minimo) {
+    const centimos = montoEnCentimos(minimo);
+    return centimos > 0 ? numeroInputValue(centimos / 100) : "";
+}
+
+
 function actualizarMontoSugeridoIndividual() {
     if (!documentoSeleccionado || !esDocumentoCuotaIndividual()) return;
     const minimo = minimoCuotaDocumento(documentoSeleccionado);
     const cancelacion = document.getElementById("cancelacion");
     if (cancelacion) {
-        cancelacion.min = String(minimo + 0.01);
-        cancelacion.value = numeroInputValue(minimo);
+        const sugerido = montoCampaniaSugerido(minimo);
+        cancelacion.min = sugerido || "0.01";
+        cancelacion.value = sugerido;
     }
     document.getElementById("montoMinimo").textContent = money(minimo);
 }
@@ -2268,28 +2276,20 @@ function sustentoCronogramaCastigo() {
 const MONTO_MINIMO_ITF = 1000;
 
 
-function pagoItfCastigo() {
-    return cronogramaCastigo().find(item => Number(item.monto || 0) >= MONTO_MINIMO_ITF) || null;
-}
-
-
-function tablaItfCastigoCorreo() {
-    return tablaItfCorreo(pagoItfCastigo()?.monto);
-}
-
-
+// Se aplica sobre el total negociado, aunque se pague en partes menores a S/ 1000.
+// El redondeo es a décimas (S/ 0.10).
 function tablaItfCorreo(pago) {
     const monto = Number(pago || 0);
     if (monto < MONTO_MINIMO_ITF) return "";
     const itf = monto * 0.00005;
-    const total = monto + itf;
+    const itfRedondeado = Math.round(montoEnCentimos(monto) / 200000) / 10;
     return `
         <p><strong><em>ITF APLICADO:</em></strong></p>
         <table class="documentos-mail-table castigo-itf-table">
             <tr><th></th><th>FORMULA</th><th>REDONDEO</th></tr>
             <tr><td class="mail-label">NEGOCIACION</td><td>${moneyNumber(monto)}</td><td>${moneyNumber(monto)}</td></tr>
-            <tr><td class="mail-label">ITF</td><td>${itf.toFixed(3)}</td><td>${itf.toFixed(2)}</td></tr>
-            <tr><td class="mail-label">TOTAL A PAGAR</td><td>${total.toFixed(3)}</td><td>${total.toFixed(2)}</td></tr>
+            <tr><td class="mail-label">ITF</td><td>${itf.toFixed(3)}</td><td>${itfRedondeado.toFixed(2)}</td></tr>
+            <tr><td class="mail-label">TOTAL A PAGAR</td><td>${(monto + itf).toFixed(3)}</td><td>${(monto + itfRedondeado).toFixed(2)}</td></tr>
         </table>
     `;
 }
@@ -2348,7 +2348,7 @@ function correoCastigoConvenioCompromiso(agenciaCorreo = null) {
         mostrarCronograma ? cronogramaCastigoHtml() : "",
         parrafoCorreo("Por ello agradeceré su apoyo en la toma de firma y direccionamiento del pago en Saldo por Aplicar; luego te agradecería proceder a registrar en el sistema y ejecutar la solicitud de acuerdo a instrucción para cancelar el crédito, así evitaremos reclamos por no procesar en el sistema la cancelación programada."),
         tablaCastigoAcuerdoCorreo({ etiqueta, tipo, cuotas, monto, destino }),
-        tablaItfCastigoCorreo(),
+        tablaItfCorreo(totalPago),
     ].join("");
 
     return correoConHtml({
@@ -2694,6 +2694,7 @@ function correoCancelacionGrupal() {
         parrafoCorreo(`La persona encargada del pago y firma de convenio es ${encargado.nombre}, con el importe de S/. ${moneyNumber(totalPago)}.`),
         parrafoCorreo("Agradeceré que, una vez realizada la firma, se envíen los documentos escaneados a la agencia de origen para cumplir con el procedimiento correspondiente."),
         parrafoCorreo("Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco."),
+        tablaItfCorreo(totalPago),
     ].join("");
     return correoConHtml({
         ...correoBase(),
@@ -2716,6 +2717,7 @@ function correoCuotaGrupal() {
         parrafoCorreo("Luego direccionar al cliente a ventanilla y depositar el pago por aplicar."),
         tablaDetalleGrupoCorreo(true),
         parrafoCorreo("Nota: Los saldos colocados en el contenido del cliente son a lo indicado en WSAC, dicha información es facilitada por Compartamos Banco."),
+        tablaItfCorreo(totalPago),
     ].join("");
     return correoConHtml({
         ...correoBase(),
@@ -3323,13 +3325,13 @@ function construirPayloadGeneracion(formato, silencioso = false, permitirBorrado
             const pagosBajos = activos.filter(item => {
                 const row = documentosResultados.find(resultado => String(resultado.Operacion) === String(item.operacion));
                 const minimo = esDocumentoCuotaGrupal() ? cuotaDocumento(row) : Number(row?.MtoCancelacionCliente || 0);
-                return row && Number(item.monto || 0) <= minimo;
+                return row && montoEnCentimos(item.monto) < montoEnCentimos(minimo);
             });
             if (pagosBajos.length) {
                 const row = documentosResultados.find(resultado => String(resultado.Operacion) === String(pagosBajos[0].operacion));
                 const minimo = esDocumentoCuotaGrupal() ? cuotaDocumento(row) : Number(row?.MtoCancelacionCliente || 0);
                 const base = esDocumentoCuotaGrupal() ? "la cuota calculada" : "Mto CancelacionCliente";
-                avisar(`El monto de la operacion ${pagosBajos[0].operacion} debe ser mayor a ${money(minimo)} (${base}). Marca Excepcion si se permitira un monto menor.`, "warning");
+                avisar(`El monto de la operacion ${pagosBajos[0].operacion} debe ser igual o mayor a ${money(minimo)} (${base}). Marca Excepcion si se permitira un monto menor.`, "warning");
                 return null;
             }
         }
@@ -3461,9 +3463,9 @@ function construirPayloadGeneracion(formato, silencioso = false, permitirBorrado
         return null;
     }
 
-    if (!tieneExcepcion() && cancelacion <= minimo) {
+    if (!tieneExcepcion() && montoEnCentimos(cancelacion) < montoEnCentimos(minimo)) {
         const base = esDocumentoCuotaIndividual() ? "la campaña de cuota" : "Mto CancelacionCliente";
-        avisar(`El monto debe ser mayor a ${money(minimo)} (${base}). Marca Excepcion si se permitira un monto menor.`, "warning");
+        avisar(`El monto debe ser igual o mayor a ${money(minimo)} (${base}). Marca Excepcion si se permitira un monto menor.`, "warning");
         return null;
     }
 
