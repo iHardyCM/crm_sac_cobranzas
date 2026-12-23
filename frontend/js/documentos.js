@@ -2263,15 +2263,27 @@ function sustentoCronogramaCastigo() {
 }
 
 
+const MONTO_MINIMO_ITF = 1000;
+
+
 function pagoItfCastigo() {
-    return cronogramaCastigo().find(item => Number(item.monto || 0) >= 1000) || null;
+    return cronogramaCastigo().find(item => Number(item.monto || 0) >= MONTO_MINIMO_ITF) || null;
 }
 
 
 function tablaItfCastigoCorreo() {
-    const pago = pagoItfCastigo();
-    if (!pago) return "";
-    const monto = Number(pago.monto || 0);
+    return tablaItfCorreo(pagoItfCastigo()?.monto);
+}
+
+
+function tablaItfVigenteIndividualCorreo(pago) {
+    return esDocumentoVigenteIndividual() ? tablaItfCorreo(pago) : "";
+}
+
+
+function tablaItfCorreo(pago) {
+    const monto = Number(pago || 0);
+    if (monto < MONTO_MINIMO_ITF) return "";
     const itf = monto * 0.00005;
     const total = monto + itf;
     return `
@@ -2625,6 +2637,7 @@ function correoCancelacionIndividual() {
             fecha: fechaCortaHoy(),
             sustento: "Cliente, este mes cancelará todo su crédito con la campaña ofrecida, ha estado reuniendo este monto para pagar ya que quiere solucionar deuda con el banco.",
         }),
+        tablaItfVigenteIndividualCorreo(pago),
     ].join("");
     return correoConHtml({
         ...correoBaseAgenciaDestino(destino),
@@ -2661,6 +2674,7 @@ function correoCuotaIndividual() {
             fecha: fechaCortaHoy(),
             sustento: "Titular, a la fecha ha podido reunir el monto para cancelar su cuota más vencida; indica que ha tenido inconvenientes personales que no le han permitido pagar a tiempo su crédito.",
         }),
+        tablaItfVigenteIndividualCorreo(pago),
     ].join("");
     return correoConHtml({
         ...correoBaseAgenciaDestino(destino),
@@ -2851,7 +2865,7 @@ function esCarteraCastigoIndividual() {
 
 function destinatariosCastigo(agencia = null) {
     const supervisor = esCarteraCastigoIndividual()
-        ? "supervisor.compartamos@biznescob.com.pe"
+        ? "supervisor.compartamos@biznescob.pe"
         : "Cesar Eloy Surichaqui Chirinos <supervisor4.compartamos@biznescob.com.pe>";
     return destinatariosCompartamosConAgencia(agencia, supervisor);
 }

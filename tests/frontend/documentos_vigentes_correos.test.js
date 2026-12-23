@@ -72,7 +72,7 @@ for (const id of ["126", "128"]) {
 }
 
 const destinatariosCastigo = () => vm.runInContext("destinatariosCastigo({correoGa: '', correoAgencia: ''})", context);
-const supervisorCastigoIndividual = /supervisor\.compartamos@biznescob\.com\.pe/;
+const supervisorCastigoIndividual = /supervisor\.compartamos@biznescob\.pe/;
 
 cartera = "124";
 assert.match(destinatariosCastigo(), supervisorCastigoIndividual);
@@ -81,4 +81,28 @@ assert.doesNotMatch(destinatariosCastigo(), new RegExp(supervisorCastigo));
 cartera = "144";
 assert.match(destinatariosCastigo(), new RegExp(supervisorCastigo));
 assert.doesNotMatch(destinatariosCastigo(), supervisorCastigoIndividual);
+// ITF: cuadro al final del correo en vigente individual y CCM desde S/ 1000; el grupal no lo lleva.
+const casosItf = [
+    ["126", "vigente_individual_cancelacion", "correoCancelacionIndividual", true],
+    ["126", "vigente_individual_cuota", "correoCuotaIndividual", true],
+    ["128", "ccm_cancelacion", "correoCancelacionIndividual", true],
+    ["128", "ccm_cuota", "correoCuotaIndividual", true],
+    ["133", "transaccion_cancelacion", "correoCancelacionIndividual", false],
+    ["133", "compromiso_cuota_individual", "correoCuotaIndividual", false],
+];
+for (const [id, documento, funcion, llevaItf] of casosItf) {
+    cartera = id;
+    tipo = documento;
+    elementos.cancelacion.value = "999.99";
+    assert.doesNotMatch(correo(funcion).html, /ITF APLICADO/);
+    elementos.cancelacion.value = "3500";
+    const html = correo(funcion).html;
+    assert.equal(html.includes("ITF APLICADO"), llevaItf);
+    if (llevaItf) {
+        assert.ok(html.indexOf("ITF APLICADO") > html.indexOf("Sustento"));
+        assert.match(html, /0\.175<\/td><td>0\.18/);
+        assert.match(html, /3500\.175<\/td><td>3500\.18/);
+    }
+}
+
 console.log("Correos de carteras vigentes y asuntos CSM/IND: OK");
