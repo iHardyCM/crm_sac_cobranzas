@@ -81,14 +81,14 @@ assert.doesNotMatch(destinatariosCastigo(), new RegExp(supervisorCastigo));
 cartera = "144";
 assert.match(destinatariosCastigo(), new RegExp(supervisorCastigo));
 assert.doesNotMatch(destinatariosCastigo(), supervisorCastigoIndividual);
-// ITF: cuadro al final del correo en vigente individual y CCM desde S/ 1000; el grupal no lo lleva.
+// ITF: cuadro al final del correo en vigente individual, CCM y convenios por integrante del grupal, desde S/ 1000.
 const casosItf = [
     ["126", "vigente_individual_cancelacion", "correoCancelacionIndividual", true],
     ["126", "vigente_individual_cuota", "correoCuotaIndividual", true],
     ["128", "ccm_cancelacion", "correoCancelacionIndividual", true],
     ["128", "ccm_cuota", "correoCuotaIndividual", true],
-    ["133", "transaccion_cancelacion", "correoCancelacionIndividual", false],
-    ["133", "compromiso_cuota_individual", "correoCuotaIndividual", false],
+    ["133", "transaccion_cancelacion", "correoCancelacionIndividual", true],
+    ["133", "compromiso_cuota_individual", "correoCuotaIndividual", true],
 ];
 for (const [id, documento, funcion, llevaItf] of casosItf) {
     cartera = id;
@@ -103,6 +103,24 @@ for (const [id, documento, funcion, llevaItf] of casosItf) {
         assert.match(html, /0\.175<\/td><td>0\.18/);
         assert.match(html, /3500\.175<\/td><td>3500\.18/);
     }
+}
+
+// Tras un PDF real, volver al borrador debe restaurar los márgenes de la hoja (propias conserva su PDF).
+const clases = new Set();
+elementos.documentoPreview = {
+    classList: {remove: (...nombres) => nombres.forEach(nombre => clases.delete(nombre)), add: nombre => clases.add(nombre)},
+    querySelector: () => null,
+};
+context.document.querySelector = () => null;
+vm.runInContext(`
+    pintarPreviewIndividual = pintarPreviewCuotaIndividual = pintarPreviewGrupal = () => {};
+    pintarPreviewCorreo = programarPreviewReal = () => {};
+`, context);
+for (const documento of ["transaccion_cancelacion", "compromiso_cuota_individual", "cancelacion_grupal"]) {
+    tipo = documento;
+    clases.add("documentos-preview-real");
+    vm.runInContext("pintarPreviewDocumento()", context);
+    assert.ok(!clases.has("documentos-preview-real"), documento);
 }
 
 console.log("Correos de carteras vigentes y asuntos CSM/IND: OK");

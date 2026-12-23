@@ -1554,6 +1554,8 @@ function pintarPreviewDocumento() {
     document.getElementById("panelPreview")?.classList.toggle("mail-only", esDocumentoSoloCorreo());
     if (!esDocumentoSipConstancia() && !esDocumentoSipAtencion()) {
         document.getElementById("documentoPreview")?.classList.remove("sip-constancia-page", "sip-atencion-page");
+        // El PDF real quita los márgenes de la hoja; al volver al borrador hay que restaurarlos.
+        if (!esDocumentoPropia()) document.getElementById("documentoPreview")?.classList.remove("documentos-preview-real");
     }
     if (esDocumentoPropia()) {
         const preview = document.getElementById("documentoPreview");
@@ -2276,11 +2278,6 @@ function tablaItfCastigoCorreo() {
 }
 
 
-function tablaItfVigenteIndividualCorreo(pago) {
-    return esDocumentoVigenteIndividual() ? tablaItfCorreo(pago) : "";
-}
-
-
 function tablaItfCorreo(pago) {
     const monto = Number(pago || 0);
     if (monto < MONTO_MINIMO_ITF) return "";
@@ -2637,7 +2634,7 @@ function correoCancelacionIndividual() {
             fecha: fechaCortaHoy(),
             sustento: "Cliente, este mes cancelará todo su crédito con la campaña ofrecida, ha estado reuniendo este monto para pagar ya que quiere solucionar deuda con el banco.",
         }),
-        tablaItfVigenteIndividualCorreo(pago),
+        tablaItfCorreo(pago),
     ].join("");
     return correoConHtml({
         ...correoBaseAgenciaDestino(destino),
@@ -2674,7 +2671,7 @@ function correoCuotaIndividual() {
             fecha: fechaCortaHoy(),
             sustento: "Titular, a la fecha ha podido reunir el monto para cancelar su cuota más vencida; indica que ha tenido inconvenientes personales que no le han permitido pagar a tiempo su crédito.",
         }),
-        tablaItfVigenteIndividualCorreo(pago),
+        tablaItfCorreo(pago),
     ].join("");
     return correoConHtml({
         ...correoBaseAgenciaDestino(destino),
