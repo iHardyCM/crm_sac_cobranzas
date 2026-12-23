@@ -4417,4 +4417,5 @@ body:has(dialog[open]) > .crm-ayuda-calif { display: none; }
 .crm-desglose-tabla tfoot th, .crm-desglose-tabla tfoot td { background: #f3f7fb; }
 .crm-desglose-tabla .crm-desglose-contener { color: #8a3d0a; background: #fff4e6; }
 .crm-desglose-tabla .crm-desglose-cancelar { color: #0b2f55; background: #eaf3fd; }
+body.crm-solo-castigo > .crm-ayuda-calif { display: none; }
 .crm-desglose-nota { margin: 8px 0 0; color: #5f6f86; font-size: 11.5px; }

@@ -11,6 +11,8 @@ function renderCliente(payload) {
     window._clientes = payload.operaciones;
     window._modoConsulta = payload.tipo_resultado;
     window._indiceOperacionSeleccionada = 0;
+    // Castigo no tiene calificación por días: se oculta esa ayuda.
+    document.body.classList.toggle("crm-solo-castigo", payload.situacion?.es_castigo === true);
 
     resultado.innerHTML = `
         ${renderRegresoContextual()}
@@ -135,9 +137,14 @@ function cifraV2(etiqueta, valor, sub, alerta = false) {
 function renderSituacionClienteV2(data) {
     const s = data.situacion || {};
     const ops = numeroValido(s.cantidad_operaciones);
+    // Castigo (Hardy, 23/12/2026): no hay cuotas ni capital vencido; lo que se cobra es el saldo capital.
+    const castigado = numeroValido(s.capital_castigado);
     return `<section class="crm-v2-situacion" aria-label="Situación consolidada del cliente">
+        ${s.es_castigo ? `
+        ${cifraV2("Saldo capital", money(s.capital), null, true)}
+        ${cifraV2("Deuda total", money(s.deuda_actual), null)}` : `
         ${cifraV2("Deuda total", money(s.deuda_actual), tieneValor(s.capital) ? `Capital ${money(s.capital)}` : null)}
-        ${cifraV2("Capital vencido", money(s.capital_vencido), null, true)}
+        ${cifraV2("Capital vencido", money(s.capital_vencido), castigado ? `Aparte, castigado: ${money(castigado)}` : null, true)}`}
         ${cifraV2("Mora máxima", tieneValor(s.mora_maxima) ? `${format(s.mora_maxima)} días` : "—", ops !== null ? `Entre ${format(ops)} operación${ops === 1 ? "" : "es"}` : null, true)}
         ${cifraV2("Último pago", formatFecha(s.ultimo_pago_asignacion), "Según asignación")}
     </section>`;
@@ -182,7 +189,7 @@ function renderMasDatosClienteV2(data) {
         ["Edad", tieneValor(c.edad) ? `${format(c.edad)} años` : null], ["Sexo", c.sexo], ["Territorio", c.territorio],
         ["Segmento", c.segmento], ["Línea", c.linea_negocio], ["Desembolso total", moneyDato(s.monto_desembolso)]
     ]);
-    const contencion = renderContencionCRM(data.contencion);
+    const contencion = s.es_castigo ? "" : renderContencionCRM(data.contencion);
     const grupo = renderContextoGrupoCRM(data.grupo);
     const mas = renderMasInformacionCRM(data.informacion_adicional);
     const complementario = renderComplementarioCRM(data.complementario);
@@ -313,7 +320,7 @@ function renderAlternativasCobro(operaciones) {
                 <div>${item.alternativas_cobro.map(alt => `<span><small>${h(alt.nombre)}</small><b>${money(alt.monto)}</b></span>`).join("")}</div>
             </div>`).join("")}
         </div>
-        <p class="crm-card-note">Valores de asignación y cálculos CT visibles, sin recomendación automática.</p>
+        <p class="crm-card-note">${items.every(item => item.es_castigo) ? "Castigo: campaña de la asignación sobre el saldo capital." : "Valores de asignación y cálculos CT visibles, sin recomendación automática."}</p>
     </section>`;
 }
 
@@ -405,16 +412,17 @@ function renderContextoGrupoCRM(grupo = {}) {
 }
 
 function renderTablaOperacionesCRM(operaciones) {
+    const castigo = operaciones.length > 0 && operaciones.every(item => item.es_castigo);
     return `<section class="cuentas-tabla-panel crm-operaciones-panel" aria-labelledby="tituloTablaOperaciones">
         ${cabeceraTabla("Operaciones del cliente", operaciones.length, "Selecciona una operación para revisar su detalle contractual y alternativas.", "tituloTablaOperaciones")}
         <div class="cuentas-tabla-scroll"><table class="cuentas-tabla cuentas-tabla-individual crm-tabla-operaciones">
-            <thead><tr><th>Operación</th><th>Producto</th><th>Estado</th><th>Calificación / cartera</th><th class="numero">Mora</th><th class="numero">Capital</th><th>Qué cobrar</th><th>Contención</th><th>Acción</th></tr></thead>
-            <tbody>${operaciones.map((item, index) => renderFilaOperacionCRM(item, index)).join("")}</tbody>
+            <thead><tr><th>Operación</th><th>Producto</th><th>Estado</th><th>Calificación / cartera</th><th class="numero">Mora</th><th class="numero">${castigo ? "Saldo capital" : "Capital"}</th><th>Qué cobrar</th>${castigo ? "" : "<th>Contención</th>"}<th>Acción</th></tr></thead>
+            <tbody>${operaciones.map((item, index) => renderFilaOperacionCRM(item, index, castigo)).join("")}</tbody>
         </table></div>
     </section>`;
 }
 
-function renderFilaOperacionCRM(item, index) {
+function renderFilaOperacionCRM(item, index, soloCastigo = false) {
     const seleccionada = index === 0;
     const alternativas = item.alternativas_cobro || [];
     return `<tr class="cuenta-fila${seleccionada ? " is-selected" : ""}" data-cuenta-index="${index}">
@@ -424,8 +432,8 @@ function renderFilaOperacionCRM(item, index) {
         <td data-label="Calificación / cartera">${celdaCalificacionOperacionCRM(item)}</td>
         <td data-label="Mora" class="numero">${tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : "—"}</td>
         <td data-label="Capital" class="numero">${money(item.capital)}</td>
-        <td data-label="Qué cobrar">${item.contencion?.disponible ? `<span class="crm-count-pill">${h(resumenCobroGrupalCRM(item.contencion))}</span>` : alternativas.length ? `<span class="crm-count-pill">${alternativas.length} alternativa${alternativas.length === 1 ? "" : "s"}</span>` : "—"}</td>
-        <td data-label="Contención">${montoContenerCRM(item.contencion) !== null ? `<strong>${money(montoContenerCRM(item.contencion))}</strong>` : item.contencion?.estado === "YA_PAGO" ? "Ya pagó cuotas" : "—"}</td>
+        <td data-label="Qué cobrar">${item.contencion?.disponible ? `<span class="crm-count-pill">${h(resumenCobroGrupalCRM(item.contencion))}</span>` : item.campana_castigo ? `<span class="crm-count-pill">Cancelar: ${money(item.campana_castigo.monto)}</span>` : alternativas.length ? `<span class="crm-count-pill">${alternativas.length} alternativa${alternativas.length === 1 ? "" : "s"}</span>` : "—"}</td>
+        ${soloCastigo ? "" : `<td data-label="Contención">${montoContenerCRM(item.contencion) !== null ? `<strong>${money(montoContenerCRM(item.contencion))}</strong>` : item.contencion?.estado === "YA_PAGO" ? "Ya pagó cuotas" : "—"}</td>`}
         <td data-label="Acción" class="cuenta-accion-celda"><div class="crm-ec-acciones"><button class="cuenta-ver-detalle" type="button" data-seleccionar-operacion="${index}" aria-current="${seleccionada}">Ver detalle</button>${renderBotonEstadoCuentaCRM(item)}</div></td>
     </tr>`;
 }
@@ -442,6 +450,16 @@ function renderFranjaOperacionCRM(item = {}) {
     const cobrar = item.contencion?.disponible ? cifraCobroGrupalCRM(item.contencion) : alternativas.length
         ? `<div class="crm-ec-cifra is-cobrar"><span>Qué cobrar</span>${alternativas.map(alt => `<small><b>${h(money(alt.monto))}</b> ${h(alt.nombre)}</small>`).join("")}</div>`
         : cifra("Qué cobrar", "—", "Sin alternativas en la asignación", "is-cobrar");
+    if (item.es_castigo) {
+        const campana = item.campana_castigo;
+        return `<div class="crm-ec-resumen crm-op-franja" aria-label="Lo principal de la operación castigada">
+        ${cifra("Saldo capital", tieneValor(item.capital) ? money(item.capital) : "—", "Base de la campaña", "is-minimo")}
+        ${cifra("Deuda total", tieneValor(item.deuda_total) ? money(item.deuda_total) : "—", null)}
+        ${cifra("Días de atraso", tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : "—", tieneValor(item.fecha_castigo) ? `Castigado el ${formatFecha(item.fecha_castigo)}` : null, "is-alerta")}
+        ${cifra("Último pago", tieneValor(item.fecha_ultimo_pago_asignacion) ? formatFecha(item.fecha_ultimo_pago_asignacion) : "—", "Según la asignación")}
+        ${campana ? cifra("Cancela con campaña", money(campana.monto), `Saldo capital ${money(campana.saldo_capital)} − ${format(campana.descuento)}%`, "is-cobrar") : cifra("Cancela con campaña", "—", "Sin campaña en la asignación", "is-cobrar")}
+    </div>`;
+    }
     return `<div class="crm-ec-resumen crm-op-franja" aria-label="Lo principal de la operación">
         ${cifra("Mora", tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : "—", desde, "is-alerta")}
         ${cifra("Cuotas vencidas", vencidas, tieneValor(item.ultima_cuota_atrasada) ? `Más antigua: N.° ${format(item.ultima_cuota_atrasada)}` : null)}
@@ -547,7 +565,7 @@ function renderDetalleOperacionCRM(item = {}, cliente = window._consultaComparta
     ]);
     const credito = itemsDisponibles([
         ["Desembolso", moneyDato(item.monto_desembolso)], ["Fecha desembolso", fechaDato(item.fecha_desembolso)],
-        ["Cuotas atrasadas", item.cuotas_atrasadas], ["Monto cuota", moneyDato(item.monto_cuota)]
+        ...(item.es_castigo ? [] : [["Cuotas atrasadas", item.cuotas_atrasadas], ["Monto cuota", moneyDato(item.monto_cuota)]])
     ]);
     const saldos = itemsDisponibles([
         ["Deuda", moneyDato(item.deuda_total)], ["Último vencimiento", fechaDato(item.ultimo_vencimiento)],
@@ -557,7 +575,7 @@ function renderDetalleOperacionCRM(item = {}, cliente = window._consultaComparta
     return `<section class="detalle-operacion-panel crm-detalle-operacion" aria-labelledby="tituloDetalleOperacion">
         <header class="detalle-operacion-header"><div><span class="section-kicker">Operación seleccionada</span><h3 id="tituloDetalleOperacion">Detalle de operación seleccionada</h3><p>${h(item.operacion)}</p></div><div class="crm-ec-acciones">${renderBotonEstadoCuentaCRM(item, true)}<span class="detalle-operacion-indicador">Activa</span></div></header>
         ${renderFranjaOperacionCRM(item)}
-        ${renderDesgloseCuotasCRM(item)}
+        ${item.es_castigo ? "" : renderDesgloseCuotasCRM(item)}
         ${ficha ? `<details class="crm-mas-informacion crm-op-ficha"><summary>Ficha completa de la operación</summary>${ficha}</details>` : ""}
     </section>`;
 }
@@ -573,6 +591,8 @@ function renderCRMGrupo(data) {
     const grupo = data.grupo || {};
     const situacion = data.situacion || {};
     const integrantes = data.integrantes || [];
+    const castigo = situacion.es_castigo === true;
+    const campanas = integrantes.map(item => numeroValido(item.campana_castigo)).filter(value => value !== null);
     const gestionDisponible = data.gestion?.disponible === true;
     const gestionados = gestionDisponible ? integrantes.filter(item => item.gestion?.gestionado_mes).length : null;
     const sinGestion = gestionDisponible ? integrantes.length - gestionados : null;
@@ -583,25 +603,25 @@ function renderCRMGrupo(data) {
             <div class="crm-entidad-principal"><div class="avatar avatar-entidad" aria-hidden="true">${initials(grupo.nombre || grupo.codigo_grupo)}</div><div><div class="crm-titulo-linea"><h2 id="tituloGrupoCRM">${h(grupo.nombre || "Grupo Compartamos")}</h2><span class="crm-tipo">Grupo</span></div><div class="crm-identidad-linea">${datoLinea("Código grupo", grupo.codigo_grupo)}${datoLinea("Crédito grupal", grupo.credito_grupal)}${datoLinea("Oficina", grupo.oficina)}${datoLinea("Territorio", grupo.territorio)}${datoLinea("Producto", grupo.producto)}</div></div></div>
         </section>
         <section class="cliente-kpis-consolidados grupo-kpis-consolidados" aria-label="Situacion grupal">
-            ${kpi("Integrantes", integrantes.length)}${kpi("Deuda total", money(situacion.deuda_actual))}${kpi("Capital", money(situacion.capital))}${kpi("Capital vencido", money(situacion.capital_vencido), "alerta")}${kpi("Mora máxima", tieneValor(situacion.mora_maxima) ? `${format(situacion.mora_maxima)} días` : null, "alerta")}${kpi("Cuotas vencidas máx.", format(maxCuotasVencidas))}${gestionDisponible ? kpi("Gestionados", gestionados) + kpi("Sin gestión", sinGestion, sinGestion > 0 ? "alerta" : "") : ""}
+            ${kpi("Integrantes", integrantes.length)}${kpi("Deuda total", money(situacion.deuda_actual))}${castigo ? kpi("Saldo capital", money(situacion.capital), "alerta") + (campanas.length ? kpi(campanas.length === integrantes.length ? "Cancela con campaña" : `Cancela con campaña (${campanas.length} de ${integrantes.length})`, money(campanas.reduce((a, b) => a + b, 0))) : "") : kpi("Capital", money(situacion.capital)) + kpi("Capital vencido", money(situacion.capital_vencido), "alerta")}${kpi("Mora máxima", tieneValor(situacion.mora_maxima) ? `${format(situacion.mora_maxima)} días` : null, "alerta")}${castigo ? "" : kpi("Cuotas vencidas máx.", format(maxCuotasVencidas))}${gestionDisponible ? kpi("Gestionados", gestionados) + kpi("Sin gestión", sinGestion, sinGestion > 0 ? "alerta" : "") : ""}
         </section>
         <section class="crm-insight-grupo"><p>${integrantes.length} integrante${integrantes.length === 1 ? "" : "s"} y ${data.operaciones.length} ${data.operaciones.length === 1 ? "operación" : "operaciones"} identificadas. ${!gestionDisponible ? "La gestión por integrante no está conectada." : gestionados ? `${gestionados} con gestión registrada en el mes.` : "No se registran gestiones en el mes."}</p></section>
-        ${renderCronogramaCuotasCRM(data.cronograma_cuotas)}
-        ${renderTablaIntegrantesCRM(integrantes, gestionDisponible)}
-        ${renderContencionCRM(data.contencion)}
-        <div class="crm-operativo-grid">${renderGestionCRM(data)}${renderPagosPdpCRM(data)}${renderCampanasGrupoCRM(data.campanas)}</div>
+        ${castigo ? "" : renderCronogramaCuotasCRM(data.cronograma_cuotas)}
+        ${renderTablaIntegrantesCRM(integrantes, gestionDisponible, castigo)}
+        ${castigo ? "" : renderContencionCRM(data.contencion)}
+        <div class="crm-operativo-grid">${renderGestionCRM(data)}${renderPagosPdpCRM(data)}${castigo ? "" : renderCampanasGrupoCRM(data.campanas)}</div>
     `;
 }
 
-function renderTablaIntegrantesCRM(integrantes, gestionDisponible) {
+function renderTablaIntegrantesCRM(integrantes, gestionDisponible, castigo = false) {
     // La mora más alta del grupo se resalta; el resto queda neutro (sin umbrales inventados).
     const moras = integrantes.map(item => numeroValido(item.mora)).filter(value => value !== null);
     const moraMax = moras.length ? Math.max(...moras) : null;
     const pillMora = value => tieneValor(value) ? `<span class="crm-pill ${moraMax !== null && numeroValido(value) === moraMax ? "crm-pill-alerta" : "crm-pill-neutra"}">${format(value)} días</span>` : "—";
     const pillGestion = item => !gestionDisponible ? `<span class="crm-pill crm-pill-neutra">No conectado</span>` : item.gestion?.gestionado_mes ? `<span class="crm-pill crm-pill-ok">Gestionado</span>` : `<span class="crm-pill crm-pill-alerta">Sin gestión</span>`;
     return `<section class="cuentas-tabla-panel crm-integrantes-panel" aria-labelledby="tituloIntegrantesCRM">${cabeceraTabla("Integrantes", integrantes.length, "Abre el CRM del cliente sin perder el contexto del grupo.", "tituloIntegrantesCRM")}
-        <div class="cuentas-tabla-scroll"><table class="cuentas-tabla crm-tabla-integrantes"><thead><tr><th>Integrante</th><th>DNI</th><th>Rol</th><th>Operación</th><th class="numero">Deuda</th><th class="numero">Capital</th><th class="numero">Mora</th><th class="numero">Cuotas vencidas</th><th>Último pago</th><th>Gestión</th><th>Calificación / segmentación</th><th>Contención</th><th>Acción</th></tr></thead><tbody>
-            ${integrantes.map(item => `<tr class="cuenta-fila"><td data-label="Integrante"><strong>${h(item.nombre)}</strong></td><td data-label="DNI">${h(item.dni)}</td><td data-label="Rol"${tieneValor(item.rol) ? "" : ' class="sin-dato"'}>${h(item.rol)}</td><td data-label="Operación" class="crm-operacion-larga">${h(item.operaciones?.[0]?.operacion)}</td><td data-label="Deuda" class="numero">${money(item.deuda)}</td><td data-label="Capital" class="numero">${money(item.capital)}</td><td data-label="Mora" class="numero">${pillMora(item.mora)}</td><td data-label="Cuotas vencidas" class="numero">${h(item.cuotas_vencidas)}</td><td data-label="Último pago"${tieneValor(item.ultimo_pago_asignacion) ? "" : ' class="sin-dato"'}>${formatFecha(item.ultimo_pago_asignacion)}</td><td data-label="Gestión">${pillGestion(item)}</td><td data-label="Calificación / segmentación">${pildoraCalificacionCRM(item)}</td><td data-label="Contención"${item.contencion?.disponible ? "" : ' class="sin-dato"'}>${item.contencion?.disponible ? "Disponible" : "—"}</td><td data-label="Acción"><button class="cuenta-ver-detalle" type="button" data-buscar-entidad="${attr(item.dni || item.codigo_cliente)}">Ver cliente</button></td></tr>`).join("")}
+        <div class="cuentas-tabla-scroll"><table class="cuentas-tabla crm-tabla-integrantes"><thead><tr><th>Integrante</th><th>DNI</th><th>Rol</th><th>Operación</th><th class="numero">Deuda</th><th class="numero">${castigo ? "Saldo capital" : "Capital"}</th><th class="numero">Mora</th><th class="numero">${castigo ? "Cancela con campaña" : "Cuotas vencidas"}</th><th>Último pago</th><th>Gestión</th><th>Calificación / segmentación</th>${castigo ? "" : "<th>Contención</th>"}<th>Acción</th></tr></thead><tbody>
+            ${integrantes.map(item => `<tr class="cuenta-fila"><td data-label="Integrante"><strong>${h(item.nombre)}</strong></td><td data-label="DNI">${h(item.dni)}</td><td data-label="Rol"${tieneValor(item.rol) ? "" : ' class="sin-dato"'}>${h(item.rol)}</td><td data-label="Operación" class="crm-operacion-larga">${h(item.operaciones?.[0]?.operacion)}</td><td data-label="Deuda" class="numero">${money(item.deuda)}</td><td data-label="Capital" class="numero">${money(item.capital)}</td><td data-label="Mora" class="numero">${pillMora(item.mora)}</td>${castigo ? `<td data-label="Cancela con campaña" class="numero">${tieneValor(item.campana_castigo) ? money(item.campana_castigo) : "—"}</td>` : `<td data-label="Cuotas vencidas" class="numero">${h(item.cuotas_vencidas)}</td>`}<td data-label="Último pago"${tieneValor(item.ultimo_pago_asignacion) ? "" : ' class="sin-dato"'}>${formatFecha(item.ultimo_pago_asignacion)}</td><td data-label="Gestión">${pillGestion(item)}</td><td data-label="Calificación / segmentación">${pildoraCalificacionCRM(item)}</td>${castigo ? "" : `<td data-label="Contención"${item.contencion?.disponible ? "" : ' class="sin-dato"'}>${item.contencion?.disponible ? "Disponible" : "—"}</td>`}<td data-label="Acción"><button class="cuenta-ver-detalle" type="button" data-buscar-entidad="${attr(item.dni || item.codigo_cliente)}">Ver cliente</button></td></tr>`).join("")}
         </tbody></table></div></section>`;
 }
 

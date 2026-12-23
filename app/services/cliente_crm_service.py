@@ -136,7 +136,9 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
         "cal": lambda: medir_fuente("calificacion_ms", lambda: consultar_calificacion_asignacion(dnis)),
     }
     if tipo_resultado == "GRUPO":
-        tareas["grupal"] = fuente_grupal
+        # Un grupo castigado no esta en compartamos_grupal ni tiene cronograma de cuotas.
+        if not all(item["es_castigo"] for item in operaciones):
+            tareas["grupal"] = fuente_grupal
     else:
         # Estado de cuenta individual / CCM: carga SAC y asignacion de los DNI consultados.
         tareas["ec_sac"] = lambda: medir_fuente("estado_cuenta_sac_ms", lambda: consultar_sac_por_dni(dnis))
@@ -175,6 +177,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
     for fila_op, operacion_item in zip(operaciones_rows, operaciones):
         aplicar_calificacion(operacion_item, clave_documento(campo(fila_op, "DNI")), operacion_item.get("operacion"),
                              asignacion_cal, grupal)
+        aplicar_campana_castigo(operacion_item, asignacion_cal.get("campanas_castigo", {}))
 
     if tipo_resultado != "GRUPO":
         aplicar_estado_cuenta(operaciones, resultados.get("ec_sac"), resultados.get("ec_asignacion"), advertencias)
@@ -293,6 +296,21 @@ def deduplicar_operaciones(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return resultado
 
 
+def es_condicion_castigo(condicion: Any) -> bool:
+    """Castigo no tiene cuotas ni capital vencido (el SAC los trae en 0): se cobra sobre el saldo capital."""
+    return (texto(condicion) or "").upper().startswith("CASTIG")
+
+
+def aplicar_campana_castigo(operacion: Dict[str, Any], campanas: Dict[str, Dict[str, Any]]) -> None:
+    """Campaña de cancelacion de una operacion castigada, por numero de operacion.
+    Misma formula que los documentos de castigo: SdoCap x (1 - Porcent_Camp) de la asignacion."""
+    campana = campanas.get(clave_documento(operacion.get("operacion"))) if operacion.get("es_castigo") else None
+    if not campana:
+        return
+    operacion["campana_castigo"] = dict(campana)
+    agregar_alternativa(operacion["alternativas_cobro"], "Cancelación con campaña", campana["monto"], "ASIGNACION")
+
+
 def normalizar_operacion(row: Dict[str, Any]) -> Dict[str, Any]:
     cuotas = {nombre: calcular_cuota_visual(row, campos) for nombre, campos in CT_FORMULAS.items()}
     alternativas = []
@@ -321,6 +339,7 @@ def normalizar_operacion(row: Dict[str, Any]) -> Dict[str, Any]:
         "territorio": texto(campo(row, "Territorio")),
         "segmento": texto(campo(row, "SEGMENTO", "Segmento")),
         "condicion": texto(campo(row, "Condicion")),
+        "es_castigo": es_condicion_castigo(campo(row, "Condicion")),
         "calificacion": None,
         "tipo_calificacion": None,
         "score": numero(campo(row, "SCORE", "Score")),
@@ -394,6 +413,9 @@ def construir_situacion(operaciones: List[Dict[str, Any]]) -> Dict[str, Any]:
         "deuda_actual": sumar_conocidos(item.get("deuda_total") for item in operaciones),
         "capital": sumar_conocidos(item.get("capital") for item in operaciones),
         "capital_vencido": sumar_conocidos(item.get("capital_vencido") for item in operaciones),
+        # es_castigo: todas las operaciones estan castigadas. capital_castigado: solo la parte castigada.
+        "es_castigo": bool(operaciones) and all(item.get("es_castigo") for item in operaciones),
+        "capital_castigado": sumar_conocidos(item.get("capital") for item in operaciones if item.get("es_castigo")),
         "monto_desembolso": sumar_conocidos(item.get("monto_desembolso") for item in operaciones),
         "mora_maxima": maximo_conocido(item.get("dias_atraso") for item in operaciones),
         "ultimo_pago_asignacion": max_fecha(item.get("fecha_ultimo_pago_asignacion") for item in operaciones),
@@ -872,7 +894,7 @@ def variantes_documento(dnis: List[str]) -> List[str]:
 def consultar_tabla_asignacion(tabla: str, cols_dni: tuple, cols_op: tuple, col_valor: str, tipo: str,
                                variantes: List[str]) -> Dict[str, Any]:
     """Una tabla de asignacion, en su propia conexion (se ejecuta en paralelo con las demas)."""
-    salida: Dict[str, Any] = {"filas": [], "advertencia": None}
+    salida: Dict[str, Any] = {"filas": [], "advertencia": None, "campanas": {}}
     params = {f"d{i}": valor for i, valor in enumerate(variantes)}
     # CAST del lado del parametro: asi la columna no se convierte y el filtro puede usar indice.
     marcadores = ", ".join(f"CAST(:{key} AS VARCHAR(40))" for key in params)
@@ -886,12 +908,23 @@ def consultar_tabla_asignacion(tabla: str, cols_dni: tuple, cols_op: tuple, col_
                 salida["advertencia"] = f"{tabla}: no se encontró la columna de documento o de {col_valor}."
                 return salida
             sel_op = f"[{col_op}]" if col_op else "NULL"
+            # Castigo: saldo capital y % de campaña, para el monto de cancelacion.
+            c_saldo, c_pct = (reales.get(clave_columna(n)) for n in ("SdoCap", "Porcent_Camp"))
+            con_campana = tipo == "SEGMENTACION" and col_op and c_saldo and c_pct
+            sel_campana = f", [{c_saldo}] AS saldo, [{c_pct}] AS descuento" if con_campana else ""
             query = text(f"""
-                SELECT [{col_dni}] AS dni, {sel_op} AS operacion, [{col_val}] AS valor
+                SELECT [{col_dni}] AS dni, {sel_op} AS operacion, [{col_val}] AS valor{sel_campana}
                 FROM Desarrollo.dbo.{tabla} WITH(NOLOCK)
                 WHERE [{col_dni}] IN ({marcadores})
             """)
             for fila in conn.execute(query, params).mappings().all():
+                if con_campana:
+                    saldo, descuento, clave_op = numero(fila["saldo"]), numero(fila["descuento"]), clave_documento(fila["operacion"])
+                    if clave_op and saldo and descuento is not None and 0 <= descuento < 1:
+                        salida["campanas"][clave_op] = {
+                            "saldo_capital": round(saldo, 2), "descuento": round(descuento * 100, 2),
+                            "monto": round(saldo * (1 - descuento), 2),
+                        }
                 valor = etiqueta_segmentacion(fila["valor"]) if tipo == "SEGMENTACION" else etiqueta_calificacion(fila["valor"])
                 if valor is None:
                     continue
@@ -910,7 +943,7 @@ def consultar_calificacion_asignacion(dnis: List[str]) -> Dict[str, Any]:
     """{'por_dni': {dni_sin_ceros: [{tabla, tipo, valor, operacion}]}, 'advertencias': [...]}
     Las 4 tablas se consultan en paralelo."""
     dnis = [identificador(value) for value in dnis if identificador(value)]
-    resultado: Dict[str, Any] = {"por_dni": {}, "advertencias": []}
+    resultado: Dict[str, Any] = {"por_dni": {}, "advertencias": [], "campanas_castigo": {}}
     if not dnis:
         return resultado
     variantes = variantes_documento(dnis)
@@ -920,6 +953,7 @@ def consultar_calificacion_asignacion(dnis: List[str]) -> Dict[str, Any]:
             salida = futuro.result()
             if salida["advertencia"]:
                 resultado["advertencias"].append(salida["advertencia"])
+            resultado["campanas_castigo"].update(salida["campanas"])
             for fila in salida["filas"]:
                 dni = fila.pop("dni")
                 resultado["por_dni"].setdefault(dni, []).append(fila)
@@ -957,6 +991,10 @@ def aplicar_calificacion_integrantes(integrantes: List[Dict[str, Any]], asignaci
     for integrante in integrantes:
         operaciones = integrante.get("operaciones") or [{}]
         aplicar_calificacion(integrante, clave_documento(integrante.get("dni")), operaciones[0].get("operacion"), asignacion, grupal)
+        for operacion in integrante.get("operaciones") or []:
+            aplicar_campana_castigo(operacion, asignacion.get("campanas_castigo", {}))
+        integrante["es_castigo"] = bool(integrante.get("operaciones")) and all(o.get("es_castigo") for o in operaciones)
+        integrante["campana_castigo"] = sumar_conocidos((o.get("campana_castigo") or {}).get("monto") for o in operaciones)
     return integrantes
 
 
