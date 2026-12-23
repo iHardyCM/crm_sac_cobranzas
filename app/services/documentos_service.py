@@ -12,6 +12,7 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from app.core.database import get_connection
+from app.services.contencion_grupal import calcular_contencion
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -705,6 +706,22 @@ def calcular_cuotas_grupal_acumuladas(row, cantidad):
     return sum(calcular_cuota_grupal_numero(row, numero) for numero in range(1, cantidad + 1))
 
 
+def contencion_registro(row):
+    """Qué cuotas cubre la contención del banco y cuánto proponer según las cuotas que pague el cliente."""
+    return calcular_contencion(
+        capital=[row.get(f"CT{numero}") for numero in (1, 2, 3)],
+        total=[calcular_cuota_grupal_numero(row, numero) for numero in (1, 2, 3)],
+        cuota_inicial=row.get("UltCuotaAtrasada"),
+        monto=row.get("MtoCuotaCampania"),
+        monto_cancelacion=row.get("MtoCancelacionCliente"),
+        pct_campana=row.get("PctCampanaCliente"),
+        pct_campana_100=row.get("PctCampanaCliente100"),
+        pct_cancelacion=row.get("PctCancelacionCliente"),
+        cuotas_aprobadas=row.get("NroCuotas_Aprobadas"),
+        cuotas_pagadas=row.get("NroCuotasPagadas"),
+    )
+
+
 def obtener_nro_cuota_atrasada(row):
     return limpiar_texto(row.get("UltCuotaAtrasada")) or "1"
 
@@ -957,6 +974,9 @@ def consultar_datos_documento(dni=None, operacion=None, codigo_grupo=None, cod_c
                 CG.NomGrupo,
                 CG.NomOficina,
                 {campania_cuota_expr},
+                {cast_column_expr("PctCampanaCliente", cg_columns, ["% Campaña Cliente"])},
+                {cast_column_expr("PctCampanaCliente100", cg_columns, ["% Campaña Cliente 100%"])},
+                {cast_column_expr("PctCancelacionCliente", cg_columns, ["% Cancelación Cliente"])},
                 SB.[SdoCapital ] AS SdoCapital,
                 SB.[Deuda_Total ] AS DeudaTotal,
 {ct_select_sql}
@@ -969,7 +989,10 @@ def consultar_datos_documento(dni=None, operacion=None, codigo_grupo=None, cod_c
             """,
             *params,
         )
-        return fetch_resultset(cursor)
+        registros = fetch_resultset(cursor)
+        for registro in registros:
+            registro["Contencion"] = contencion_registro(registro)
+        return registros
     finally:
         if cursor is not None:
             cursor.close()
@@ -3736,12 +3759,20 @@ def preparar_contexto_cuota_individual(registro, cancelacion=None, fecha_pago=No
     es_grupal_vigente = int(registro.get("CarteraId") or 0) == 133
     if es_grupal_vigente:
         cuota = calcular_cuotas_grupal_acumuladas(registro, cantidad_cuotas)
-        minimo = decimal_value(registro.get("MtoCuotaCampania"), Decimal("0"))
+        # La contención del banco puede cubrir varias cuotas: el mínimo depende de cuántas paga.
+        contencion = registro.get("Contencion") or contencion_registro(registro)
+        propuesta = next((item for item in contencion["propuestas"] if item["cuotas"] == cantidad_cuotas), {})
+        minimo = decimal_value(propuesta.get("monto"), Decimal("0"))
     else:
         cantidad_cuotas = min(cantidad_cuotas, 4)
         cuota = decimal_value(registro.get(f"CT{cantidad_cuotas}"), calcular_cuota_grupal(registro)) or Decimal("0")
         minimo = decimal_value(registro.get(f"MtoCuotaCampania{cantidad_cuotas}"), registro.get("MtoCuotaCampania")) or cuota
     monto_pago, _ = validar_cancelacion(cancelacion, minimo, excepcion=excepcion)
+    if es_grupal_vigente and cuota > 0 and monto_pago > cuota.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
+        raise ValueError(
+            f"El monto S/ {format_money(monto_pago)} es mayor a lo que debe en "
+            f"{cantidad_cuotas} cuota{'' if cantidad_cuotas == 1 else 's'} con cargos (S/ {format_money(cuota)})."
+        )
     deuda_total = cuota
     monto_condonacion = max(cuota - monto_pago, Decimal("0"))
     hoy = datetime.now(ZoneInfo("America/Lima")).date()

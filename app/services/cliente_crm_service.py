@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from sqlalchemy import text
 
 from app.core.db_siscob import engine_siscob
+from app.services.contencion_grupal import calcular_contencion
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,8 @@ CAMPOS_GRUPAL = {
     "dias_atraso_inicio": ("DiasAtraso",),
     "cuotas_aprobadas": ("NroCuotas_Aprobadas",),
     "cuotas_pagadas": ("NroCuotasPagadas",),
+    "mto_contencion": ("Mto_Sdo_paraContener_DESC%", "Mto_Sdo_paraContener_DESC"),
+    "mto_cancelacion": ("Mto CancelacionCliente",),
 }
 
 COMPARTAMOS_CARTERAS = {
@@ -138,6 +141,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
         # Estado de cuenta individual / CCM: carga SAC y asignacion de los DNI consultados.
         tareas["ec_sac"] = lambda: medir_fuente("estado_cuenta_sac_ms", lambda: consultar_sac_por_dni(dnis))
         tareas["ec_asignacion"] = lambda: medir_fuente("estado_cuenta_asignacion_ms", lambda: consultar_asignacion_estado_cuenta(dnis))
+        tareas["contencion"] = lambda: medir_fuente("contencion_ms", lambda: consultar_grupal_por_dni(dnis))
         tareas["complementario"] = lambda: medir_fuente("complementario_ms", lambda: consultar_complementario(dnis))
     with ThreadPoolExecutor(max_workers=len(tareas)) as pool:
         futuros = {nombre: pool.submit(tarea) for nombre, tarea in tareas.items()}
@@ -174,6 +178,7 @@ def construir_respuesta_crm(rows: List[Dict[str, Any]], valor_buscado: str,
 
     if tipo_resultado != "GRUPO":
         aplicar_estado_cuenta(operaciones, resultados.get("ec_sac"), resultados.get("ec_asignacion"), advertencias)
+        aplicar_contencion_grupal(operaciones, resultados.get("ec_sac"), resultados.get("contencion"), advertencias)
 
     situacion = construir_situacion(operaciones)
     contacto = construir_contacto(rows)
@@ -1150,6 +1155,13 @@ def construir_cronograma_cuotas(
             "cuotas_pagadas": entero(grupal.get("cuotas_pagadas")),
             "fecha_vencimiento_ct1": fecha_iso(ubicacion[-1]["fecha_ct1"]),
         })
+        integrantes[-1]["contencion"] = calcular_contencion(
+            capital=capital, total=total, cuota_inicial=cuota_inicial,
+            monto=grupal.get("mto_contencion"), monto_cancelacion=grupal.get("mto_cancelacion"),
+            pct_campana=grupal.get("pct_campana"), pct_campana_100=grupal.get("pct_campana_100"),
+            pct_cancelacion=grupal.get("pct_cancelacion"), cuotas_aprobadas=grupal.get("cuotas_aprobadas"),
+            cuotas_pagadas=grupal.get("cuotas_pagadas"),
+        )
         integrantes[-1]["_ubicacion"] = ubicacion[-1]
     if sin_ubicacion:
         advertencias.append(
@@ -2120,6 +2132,75 @@ def aplicar_estado_cuenta(operaciones: List[Dict[str, Any]], filas_sac: Optional
         if asig and filas_sac is None:
             estado.update(disponible=False, motivo="No se pudo consultar la carga SAC.", cuotas=[])
         item["estado_cuenta"] = estado
+
+
+def consultar_grupal_por_dni(dnis: List[str]) -> List[Dict[str, Any]]:
+    """Filas de compartamos_grupal (asignacion) de los DNI consultados: campaña y monto para contener."""
+    claves = [identificador(value) for value in dnis if identificador(value)]
+    if not claves:
+        return []
+    variantes = variantes_documento(claves)
+    params = {f"d{i}": valor for i, valor in enumerate(variantes)}
+    marcadores = ", ".join(f"CAST(:{key} AS VARCHAR(40))" for key in params)
+    query = text(f"SELECT G.* FROM Desarrollo.dbo.compartamos_grupal G WITH(NOLOCK) WHERE G.NumDocumento IN ({marcadores})")
+    with engine_siscob.connect() as conn:
+        return [dict(row) for row in conn.execute(query, params).mappings().all()]
+
+
+def aplicar_contencion_grupal(operaciones: List[Dict[str, Any]], filas_sac: Optional[List[Dict[str, Any]]],
+                              filas_grupal: Optional[List[Dict[str, Any]]], advertencias: List[str]) -> None:
+    """Agrega operaciones[i]['contencion'] a las operaciones que estan en la asignacion grupal vigente.
+
+    Cuotas del SAC del dia; campaña y monto del banco de la asignacion. Cruce por numero de operacion.
+    Vencimientos: el primero es UltFecVen; los demas, + 7, 14 o 28 dias segun el producto (calculados)."""
+    if filas_grupal is None:
+        advertencias.append("No se pudo consultar compartamos_grupal: el desglose de cuotas no está disponible.")
+        return
+
+    def por_operacion(filas, *nombres):
+        salida: Dict[str, Dict[str, Any]] = {}
+        for fila in filas or []:
+            indice = indexar_fila(fila)
+            clave = clave_documento(valor_columna(indice, *nombres))
+            if clave:
+                salida.setdefault(clave, indice)
+        return salida
+
+    asignadas = por_operacion(filas_grupal, "Operacion", "CodOperacion")
+    sac = por_operacion(filas_sac, "Cod Operación", "CodOperacion")
+    for item in operaciones:
+        clave = clave_documento(item.get("operacion"))
+        asignada = asignadas.get(clave) if clave else None
+        if asignada is None:
+            continue
+        if clave not in sac:
+            item["contencion"] = {"disponible": False, "motivo": "La operación no está en la carga SAC del día."}
+            continue
+        lectura = leer_cuotas_sac(sac[clave])
+        dato = lambda campo_id: valor_columna(asignada, *CAMPOS_GRUPAL[campo_id])  # noqa: E731
+        contencion = calcular_contencion(
+            capital=lectura["capital"], total=lectura["total"], cuota_inicial=lectura["cuota_inicial"],
+            monto=dato("mto_contencion"), monto_cancelacion=dato("mto_cancelacion"),
+            pct_campana=dato("pct_campana"), pct_campana_100=dato("pct_campana_100"),
+            pct_cancelacion=dato("pct_cancelacion"), cuotas_aprobadas=dato("cuotas_aprobadas"),
+            cuotas_pagadas=dato("cuotas_pagadas"), seguro=[cargos[0] for cargos in lectura["cargos"]],
+        )
+        producto = texto(dato("producto_camp"))
+        periodo = re.search(r"(?<!\d)(7|14|28)(?!\d)\s*d[ií]as", producto or "", re.IGNORECASE)
+        for k, cuota in enumerate(contencion["desglose"]):
+            vence = None
+            if lectura["fecha_ct1"] and (k == 0 or periodo):
+                vence = date.fromordinal(lectura["fecha_ct1"].toordinal() + (k * int(periodo.group(1)) if k else 0))
+            cuota["fecha_vencimiento"] = fecha_iso(vence)
+            cuota["fecha_calculada"] = k > 0
+        contencion.update(
+            disponible=bool(contencion["desglose"]), producto=producto,
+            pct_campana=texto(dato("pct_campana")),
+            cuotas_vencidas=entero(valor_columna(sac[clave], "Nro_CuotasVencidas")),
+        )
+        if not contencion["desglose"]:
+            contencion["motivo"] = "El SAC del día no trae cuotas con capital para esta operación."
+        item["contencion"] = contencion
 
 
 def clave_documento(value: Any) -> str:

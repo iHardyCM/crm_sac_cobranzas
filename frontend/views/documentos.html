@@ -9,7 +9,7 @@
     <style>html.crm-boot body{visibility:hidden}</style>
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
-    <link rel="stylesheet" href="../css/documentos.css?v=e94feb76b2">
+    <link rel="stylesheet" href="../css/documentos.css?v=ea97c615e3">
     <link rel="stylesheet" href="../css/documentos_selector.css?v=a7fc687c62">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
 </head>
@@ -308,6 +308,8 @@
             <div id="fechasCuotasCastigo" class="documentos-installments-grid"></div>
         </div>
 
+        <div id="ayudaContencion" class="documentos-ayuda-contencion hidden" aria-live="polite"></div>
+
         <div class="documentos-rule">
             La cancelacion debe ser igual o mayor al <strong>Mto CancelacionCliente</strong> obtenido de la consulta SQL. Marca <strong>Excepcion</strong> solo si se permitira un monto menor. Las fechas se generan con la fecha del dia.
         </div>
@@ -400,7 +402,7 @@
 
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/documentos.js?v=34e3c0ae51"></script>
+<script src="../js/documentos.js?v=489970b8aa"></script>
 <script src="../js/documentos_selector.js?v=7c60125fcf"></script>
 </body>
 </html>

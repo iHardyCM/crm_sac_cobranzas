@@ -424,8 +424,8 @@ function renderFilaOperacionCRM(item, index) {
         <td data-label="Calificación / cartera">${celdaCalificacionOperacionCRM(item)}</td>
         <td data-label="Mora" class="numero">${tieneValor(item.dias_atraso) ? `${format(item.dias_atraso)} días` : "—"}</td>
         <td data-label="Capital" class="numero">${money(item.capital)}</td>
-        <td data-label="Qué cobrar">${alternativas.length ? `<span class="crm-count-pill">${alternativas.length} alternativa${alternativas.length === 1 ? "" : "s"}</span>` : "—"}</td>
-        <td data-label="Contención">${item.contencion?.disponible ? "Disponible" : "—"}</td>
+        <td data-label="Qué cobrar">${item.contencion?.disponible ? `<span class="crm-count-pill">${h(resumenCobroGrupalCRM(item.contencion))}</span>` : alternativas.length ? `<span class="crm-count-pill">${alternativas.length} alternativa${alternativas.length === 1 ? "" : "s"}</span>` : "—"}</td>
+        <td data-label="Contención">${montoContenerCRM(item.contencion) !== null ? `<strong>${money(montoContenerCRM(item.contencion))}</strong>` : item.contencion?.estado === "YA_PAGO" ? "Ya pagó cuotas" : "—"}</td>
         <td data-label="Acción" class="cuenta-accion-celda"><div class="crm-ec-acciones"><button class="cuenta-ver-detalle" type="button" data-seleccionar-operacion="${index}" aria-current="${seleccionada}">Ver detalle</button>${renderBotonEstadoCuentaCRM(item)}</div></td>
     </tr>`;
 }
@@ -439,7 +439,7 @@ function renderFranjaOperacionCRM(item = {}) {
     const vencidas = tieneValor(item.cuotas_vencidas) ? `${format(item.cuotas_vencidas)}${tieneValor(item.cuotas_aprobadas) ? ` de ${format(item.cuotas_aprobadas)}` : ""}` : "—";
     const alternativas = item.alternativas_cobro || [];
     const cifra = (etiqueta, valor, sub, clase = "") => `<div class="crm-ec-cifra${clase ? ` ${clase}` : ""}"><span>${h(etiqueta)}</span><b>${h(valor)}</b>${tieneValor(sub) ? `<small>${h(sub)}</small>` : ""}</div>`;
-    const cobrar = alternativas.length
+    const cobrar = item.contencion?.disponible ? cifraCobroGrupalCRM(item.contencion) : alternativas.length
         ? `<div class="crm-ec-cifra is-cobrar"><span>Qué cobrar</span>${alternativas.map(alt => `<small><b>${h(money(alt.monto))}</b> ${h(alt.nombre)}</small>`).join("")}</div>`
         : cifra("Qué cobrar", "—", "Sin alternativas en la asignación", "is-cobrar");
     return `<div class="crm-ec-resumen crm-op-franja" aria-label="Lo principal de la operación">
@@ -449,6 +449,78 @@ function renderFranjaOperacionCRM(item = {}) {
         ${cifra("Último pago", tieneValor(item.fecha_ultimo_pago_asignacion) ? formatFecha(item.fecha_ultimo_pago_asignacion) : "—", "Según la asignación")}
         ${cobrar}
     </div>`;
+}
+
+// --- Desglose por cuota de una operación grupal vigente (Hardy, 23/12/2026) ---------------------------------
+// Cuotas del SAC del día + campaña de la asignación. Todo el cálculo viene del servidor
+// (app/services/contencion_grupal.py), el mismo que usan los documentos.
+function montoContenerCRM(c) {
+    return c?.disponible && ["CAMPANA", "CANCELACION"].includes(c.estado) ? numeroValido(c.monto) : null;
+}
+
+function resumenCobroGrupalCRM(c) {
+    const monto = montoContenerCRM(c);
+    const primera = c.desglose?.[0];
+    if (monto !== null) return `${c.estado === "CANCELACION" ? "Cancelar" : c.cuotas > 1 ? `${c.cuotas} cuotas` : "1 cuota"}: ${money(monto)}`;
+    return primera && numeroValido(primera.cobrar_sola) !== null ? `Cuota ${primera.numero}: ${money(primera.cobrar_sola)}` : "Ver desglose";
+}
+
+function cifraCobroGrupalCRM(c) {
+    const monto = montoContenerCRM(c);
+    const primera = c.desglose?.[0] || {};
+    const lineas = [];
+    if (monto !== null) lineas.push([monto, c.estado === "CANCELACION" ? "Cancela el crédito" : c.cuotas > 1 ? `Contener: cuotas ${c.numeros.join(" y ")}` : `Contener: cuota ${c.numeros[0]}`]);
+    if (numeroValido(primera.cobrar_sola) !== null && !(monto !== null && c.cuotas === 1)) lineas.push([primera.cobrar_sola, `Si paga solo la ${primera.numero}`]);
+    return `<div class="crm-ec-cifra is-cobrar"><span>Qué cobrar</span>${lineas.map(([valor, nombre]) => `<small><b>${h(money(valor))}</b> ${h(nombre)}</small>`).join("") || "<small>Ver desglose</small>"}</div>`;
+}
+
+function renderDesgloseCuotasCRM(item = {}) {
+    const c = item.contencion;
+    if (!c) return "";
+    if (!c.disponible) return c.motivo ? `<p class="crm-pagar-nota">${h(c.motivo)}</p>` : "";
+    const cuotas = c.desglose || [];
+    const contener = montoContenerCRM(c);
+    const pct = valor => `${format(valor)}%`;
+    const mensajes = {
+        CAMPANA: c.cuotas > 1
+            ? `La contención del banco es <b>${money(c.monto)}</b> por las cuotas <b>${h(c.numeros.join(" y "))} juntas</b>. No es por una sola cuota.`
+            : `La contención del banco es <b>${money(c.monto)}</b> y cubre solo la cuota <b>${h(c.numeros[0])}</b>.`,
+        CANCELACION: `El monto del banco, <b>${money(c.monto)}</b>, <b>cancela el crédito completo</b>. No es la campaña de una cuota.`,
+        YA_PAGO: `El cliente pagó cuotas después de la asignación: pasó de la cuota ${h(c.cuotas_pagadas_asignacion + 1)} a la ${h(cuotas[0].numero)}. El monto del banco (${money(c.monto)}) <b>ya no aplica</b>.`,
+        NO_CUADRA: `El monto del banco (${money(c.monto)}) no cuadra con las cuotas de hoy; pudo haber un pago parcial. <b>Valídalo antes de cobrarlo.</b>`,
+        SIN_DATO: "La asignación no trae monto para contener en esta operación.",
+    };
+    const regla = q => ({
+        COMPLETA: "Completa: debe menos de S/ 100",
+        DESCUENTO: `Capital − ${pct(q.descuento)}`,
+        SIN_CAMPANA: "Capital completo, sin campaña",
+        SIN_REGLA: "Sin campaña legible",
+    }[q.regla] || "—");
+    const suma = campo => cuotas.reduce((acc, q) => acc + (numeroValido(q[campo]) || 0), 0);
+    const filas = cuotas.map(q => `<tr>
+        <th scope="row">N.° ${h(q.numero)}<small>${tieneValor(q.fecha_vencimiento) ? `Vence ${h(formatFecha(q.fecha_vencimiento))}${q.fecha_calculada ? " (calc.)" : ""}` : "Sin fecha"}</small></th>
+        <td>${money(q.capital)}</td>
+        <td>${money(q.seguro)}</td>
+        <td>${money(q.otros_cargos)}</td>
+        <td><b>${money(q.total)}</b></td>
+        <td class="crm-desglose-sola"><b>${numeroValido(q.cobrar_sola) !== null ? money(q.cobrar_sola) : "—"}</b><small>${h(regla(q))}</small></td>
+        ${contener !== null ? `<td class="crm-desglose-contener">${numeroValido(q.contener) !== null ? `<b>${money(q.contener)}</b>` : "—"}</td>` : ""}
+    </tr>`).join("");
+    const faltan = (numeroValido(c.cuotas_vencidas) || 0) - cuotas.length;
+    const notas = [
+        faltan > 0 ? `Debe ${format(c.cuotas_vencidas)} cuotas; el SAC solo detalla las ${cuotas.length} más atrasadas.` : "",
+        cuotas.some(q => q.fecha_calculada) ? "(calc.): fecha calculada según los días del producto." : "",
+    ].filter(Boolean).join(" ");
+    return `<section class="crm-desglose" aria-label="Cuánto cobrar por cuota">
+        <h4>Cuánto cobrar por cuota</h4>
+        <p class="crm-desglose-mensaje is-${attr(String(c.estado).toLowerCase())}">${mensajes[c.estado] || ""}</p>
+        <div class="crm-desglose-scroll"><table class="crm-ec-tabla crm-desglose-tabla">
+            <thead><tr><th scope="col">Cuota</th><th scope="col">Capital</th><th scope="col">Seguro</th><th scope="col">Intereses y otros</th><th scope="col">Total que debe</th><th scope="col">Si paga solo esa cuota</th>${contener !== null ? `<th scope="col">${c.estado === "CANCELACION" ? "Para cancelar" : "Para contener"}</th>` : ""}</tr></thead>
+            <tbody>${filas}</tbody>
+            <tfoot><tr><th scope="row">Total</th><td>${money(suma("capital"))}</td><td>${money(suma("seguro"))}</td><td>${money(suma("otros_cargos"))}</td><td><b>${money(suma("total"))}</b></td><td></td>${contener !== null ? `<td class="crm-desglose-contener"><b>${money(contener)}</b></td>` : ""}</tr></tfoot>
+        </table></div>
+        ${notas ? `<p class="crm-desglose-nota">${h(notas)}</p>` : ""}
+    </section>`;
 }
 
 function renderDetalleOperacionCRM(item = {}, cliente = window._consultaCompartamosCRM?.cliente || {}) {
@@ -470,6 +542,7 @@ function renderDetalleOperacionCRM(item = {}, cliente = window._consultaComparta
     return `<section class="detalle-operacion-panel crm-detalle-operacion" aria-labelledby="tituloDetalleOperacion">
         <header class="detalle-operacion-header"><div><span class="section-kicker">Operación seleccionada</span><h3 id="tituloDetalleOperacion">Detalle de operación seleccionada</h3><p>${h(item.operacion)}</p></div><div class="crm-ec-acciones">${renderBotonEstadoCuentaCRM(item, true)}<span class="detalle-operacion-indicador">Activa</span></div></header>
         ${renderFranjaOperacionCRM(item)}
+        ${renderDesgloseCuotasCRM(item)}
         ${ficha ? `<details class="crm-mas-informacion crm-op-ficha"><summary>Ficha completa de la operación</summary>${ficha}</details>` : ""}
     </section>`;
 }
@@ -829,9 +902,42 @@ function textoCuotasPlanCRM(plan) {
 
 // Cuotas a pagar del grupo por FECHA DE VENCIMIENTO (regla 2026-10-13): una columna por cuota
 // exigida; cada integrante paga su cuota de esa fecha, aunque su número sea otro.
+// Contención del banco por integrante: qué cuotas cubre el monto asignado y cuánto cobrar si paga solo una.
+// El cálculo viene del servidor (app/services/contencion_grupal.py), el mismo que usan los documentos.
+function renderContencionIntegrantesCRM(cronograma) {
+    const integrantes = (cronograma.integrantes || []).filter(item => item.contencion && item.contencion.estado !== "SIN_DATO");
+    if (!integrantes.length) return "";
+    const filas = integrantes.map(item => {
+        const c = item.contencion;
+        const numeros = (c.numeros || []).join(" y ");
+        const cubre = {
+            CAMPANA: c.cuotas > 1 ? `Cuotas ${numeros} juntas` : `Solo la cuota ${numeros}`,
+            CANCELACION: "Es la cancelación del crédito",
+            YA_PAGO: "Ya pagó cuotas: este monto no aplica",
+            NO_CUADRA: "No cuadra con el SAC: validar",
+        }[c.estado];
+        const detalle = (c.detalle || []).filter(d => numeroValido(d.pago) !== null).map(d => `N.° ${format(d.numero)}: ${money(d.pago)}`).join(" + ");
+        const una = (c.propuestas || [])[0];
+        const reglaUna = una ? { COMPLETA: "completa, sin descuento", CAMPANA: "contención", CANCELACION: "cancelación", DESCUENTO: "con descuento", SIN_CAMPANA: "capital, sin campaña" }[una.regla] || "" : "";
+        return `<tr>
+        <th scope="row" data-label="Integrante"><strong>${h(item.nombre)}</strong><span>${h(item.dni)}</span></th>
+        <td data-label="Contención del banco" class="numero"><b>${money(c.monto)}</b></td>
+        <td data-label="Qué cubre">${h(cubre)}${detalle ? `<br><small class="crm-cuota-numero">${h(detalle)}</small>` : ""}</td>
+        <td data-label="Si paga solo la más atrasada" class="numero">${una && numeroValido(una.monto) !== null ? `<b>${money(una.monto)}</b><br><small class="crm-cuota-numero">N.° ${h(format(item.cuota_mas_atrasada))} · ${h(reglaUna)}</small>` : "—"}</td>
+    </tr>`;
+    }).join("");
+    return `<section class="crm-cronograma-panel crm-contencion-panel" aria-label="Contención del banco por integrante">
+            <table class="crm-cronograma-tabla">
+                <thead><tr><th scope="col" class="crm-col-nombre">Contención por integrante</th><th scope="col" class="numero">Monto del banco</th><th scope="col">Qué cubre</th><th scope="col" class="numero">Si paga solo la más atrasada</th></tr></thead>
+                <tbody>${filas}</tbody>
+            </table>
+        </section>
+        <p class="crm-pagar-nota">El monto del banco no es por una sola cuota, salvo que aquí lo indique. Una cuota menor a S/ 100 con cargos se cobra completa si el cliente paga solo esa.</p>`;
+}
+
 function renderCronogramaPagarCRM(cronograma, modo) {
     const plan = cronograma.plan || {};
-    if (!plan.disponible) return `<div class="crm-modal-aviso"><strong>No se puede determinar las cuotas a pagar.</strong><span>${h(plan.motivo || "Sin información suficiente.")}</span></div>`;
+    if (!plan.disponible) return `<div class="crm-modal-aviso"><strong>No se puede determinar las cuotas a pagar.</strong><span>${h(plan.motivo || "Sin información suficiente.")}</span></div>${renderContencionIntegrantesCRM(cronograma)}`;
     const vencimientos = plan.vencimientos || [];
     const integrantes = cronograma.integrantes || [];
     const detalle = (item, venc) => (item.a_pagar_detalle || []).find(d => d.fecha_vencimiento === venc.fecha_vencimiento) || null;
@@ -876,6 +982,7 @@ function renderCronogramaPagarCRM(cronograma, modo) {
                 <tfoot><tr><th scope="row" data-label="Total">Total</th>${vencimientos.map(venc => `<td data-label="${attr(etiquetaVencimientoCRM(venc))}" class="numero">${montoEntero(totalVenc(venc))}</td>`).join("")}<td data-label="Total" class="numero">${montoEntero(total)}</td></tr></tfoot>
             </table>
         </section>
+        ${renderContencionIntegrantesCRM(cronograma)}
         <footer class="crm-cronograma-leyenda"><span class="crm-leyenda-nota">${modo === "total" ? "Incluye capital y otros cargos por atraso de cada cuota." : "Solo cuota capital."} Debajo de cada monto, el número de la cuota de ese integrante. Redondeado hacia arriba al sol por integrante; el exacto aparece al pasar el cursor.</span></footer>`;
 }
 

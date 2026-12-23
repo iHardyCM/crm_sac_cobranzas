@@ -538,6 +538,17 @@ body {
     margin: 0;
 }
 
+.documentos-ayuda-contencion {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1px solid #fcd34d;
+    border-radius: 9px;
+    background: #fffbeb;
+    color: #78350f;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
 .documentos-mail-warning.documentos-monto-warning {
     border-color: #fca5a5;
     background: #fef2f2;

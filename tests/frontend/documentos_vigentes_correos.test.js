@@ -206,4 +206,26 @@ tipo = "transaccion_cancelacion";
 vm.runInContext("documentoSeleccionado.DeudaTotal = null", context);
 assert.equal(excesos(), 0, "sin deuda total no se bloquea");
 
+// Contención grupal: el monto del banco cubre 2 cuotas; no se puede cobrar completo por una sola.
+const contencion = {"estado": "CAMPANA", "monto": 153.9, "cuotas": 2, "descuento": 45.0, "numeros": [5, 6], "detalle": [{"numero": 5, "capital": 10.56, "total": 12.99, "pago": 5.81}, {"numero": 6, "capital": 269.25, "total": 369.36, "pago": 148.09}], "propuestas": [{"cuotas": 1, "monto": 12.99, "total": 12.99, "regla": "COMPLETA"}, {"cuotas": 2, "monto": 153.9, "total": 382.35, "regla": "CAMPANA"}, {"cuotas": 3, "monto": 307.03, "total": 739.89, "regla": "DESCUENTO"}]};
+vm.runInContext(`Object.assign(documentoSeleccionado, {DeudaTotal: 1094.85, UltCuotaAtrasada: "5", CT1: 10.56, CT14: 2.02, CT15: 0.41,
+    CT2: 269.25, CT21: 3.38, CT23: 25.37, CT24: 60.96, CT25: 10.40, Contencion: ${JSON.stringify(contencion)}})`, context);
+tipo = "compromiso_cuota_individual";
+cartera = "133";
+elementos.excepcionDocumento.checked = false;
+const minimoCuota = () => vm.runInContext("minimoCuotaDocumento(documentoSeleccionado)", context);
+elementos.cuotasIndividual.value = "1";
+assert.equal(minimoCuota(), 12.99);
+elementos.cancelacion.value = "153.90";
+assert.equal(excesos(), 1, "153.90 por una cuota se bloquea");
+elementos.cancelacion.value = "12.99";
+assert.equal(excesos(), 0);
+elementos.cuotasIndividual.value = "2";
+assert.equal(minimoCuota(), 153.9);
+elementos.cancelacion.value = "153.90";
+assert.equal(excesos(), 0);
+assert.equal(payload().cuotas_individual, 2);
+elementos.cancelacion.value = "100";
+assert.equal(payload(), null, "menos que la contención exige Excepción");
+
 console.log("Correos de carteras vigentes y asuntos CSM/IND: OK");

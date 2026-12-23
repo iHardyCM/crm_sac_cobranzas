@@ -765,10 +765,68 @@ function actualizarModoDocumento() {
 }
 
 
+function propuestasContencion(item = documentoSeleccionado) {
+    return item?.Contencion?.propuestas || [];
+}
+
+
+function propuestaContencion(item, cantidad) {
+    return propuestasContencion(item).find(propuesta => propuesta.cuotas === cantidad) || null;
+}
+
+
+function seleccionarCuotasContencion() {
+    if (!esDocumentoCuotaIndividualGrupal()) return;
+    poblarOpcionesCuotasIndividual();
+    const contencion = documentoSeleccionado?.Contencion;
+    const select = document.getElementById("cuotasIndividual");
+    if (select) select.value = String(contencion?.estado === "CAMPANA" ? contencion.cuotas : 1);
+}
+
+
+function actualizarAyudaContencion() {
+    const ayuda = document.getElementById("ayudaContencion");
+    if (!ayuda) return;
+    const contencion = documentoSeleccionado?.Contencion;
+    const visible = Boolean(contencion) && (esDocumentoCuotaIndividualGrupal() || esDocumentoCorreoPagoDirectoCuota());
+    ayuda.classList.toggle("hidden", !visible);
+    if (!visible) return;
+
+    const cuotas = contencion.numeros?.length ? contencion.numeros.join(" y ") : contencion.cuotas;
+    const varias = contencion.cuotas > 1;
+    let banco = "La asignación no trae monto de contención para este cliente.";
+    if (contencion.estado === "CAMPANA") {
+        const detalle = varias ? `: ${contencion.detalle.map(item => `cuota ${item.numero} ${money(item.pago)}`).join(" + ")}` : "";
+        banco = `La contención del banco (${money(contencion.monto)}) cubre ${varias ? "las cuotas" : "la cuota"} ${cuotas}${varias ? " juntas" : ""}${detalle}.`;
+    } else if (contencion.estado === "CANCELACION") {
+        banco = `El monto del banco (${money(contencion.monto)}) es la cancelación del crédito, no la campaña de una cuota. Si paga todo, usa el Convenio de Cancelación.`;
+    } else if (contencion.estado === "YA_PAGO") {
+        banco = `El cliente pagó cuotas después de la asignación: el monto del banco (${money(contencion.monto)}) ya no aplica. Cobra según la cuota pendiente.`;
+    } else if (contencion.estado === "NO_CUADRA") {
+        banco = `El monto de contención del banco (${money(contencion.monto)}) no cuadra con las cuotas del SAC de hoy: pudo haber un pago parcial. Valídalo antes de usarlo.`;
+    }
+
+    const cantidad = esDocumentoCuotaIndividualGrupal() ? cantidadCuotasIndividual() : 1;
+    const propuesta = propuestaContencion(documentoSeleccionado, cantidad);
+    const reglas = {
+        COMPLETA: "se cobra completa, sin descuento, porque es menor a S/ 100",
+        CAMPANA: "monto de contención del banco",
+        CANCELACION: "monto de cancelación del banco",
+        DESCUENTO: "capital con el descuento de la campaña",
+        SIN_CAMPANA: "capital completo, sin campaña",
+    };
+    const cobro = propuesta?.monto != null
+        ? `Por ${cantidad} cuota${cantidad === 1 ? "" : "s"}: ${money(propuesta.monto)} (${reglas[propuesta.regla]}). Debe ${money(propuesta.total)} con cargos.`
+        : "No hay un monto sugerido para esa cantidad de cuotas.";
+    ayuda.innerHTML = `<strong>${escapeHtml(banco)}</strong><br>${escapeHtml(cobro)}`;
+}
+
+
 function poblarOpcionesCuotasIndividual() {
     const select = document.getElementById("cuotasIndividual");
     if (!select) return;
-    const maximo = esDocumentoCuotaIndividualGrupal() ? 5 : 4;
+    // En grupal solo se ofrecen las cuotas que el SAC trae con monto (como máximo 3).
+    const maximo = esDocumentoCuotaIndividualGrupal() ? (propuestasContencion().length || 5) : 4;
     const actual = Math.max(1, Math.min(maximo, Number.parseInt(select.value || "1", 10) || 1));
     select.innerHTML = Array.from({ length: maximo }, (_, index) => {
         const value = index + 1;
@@ -1154,6 +1212,7 @@ function seleccionarDocumento(index) {
 
     document.getElementById("clienteSeleccionado").textContent = `${valueOrDash(documentoSeleccionado.NomCliente)} - DNI ${valueOrDash(documentoSeleccionado.NumDocumento)}`;
     document.getElementById("operacionSeleccionada").textContent = `Operacion ${valueOrDash(documentoSeleccionado.Operacion)}`;
+    seleccionarCuotasContencion();
     const usaCuotaIndividual = esDocumentoCuotaIndividual() || esDocumentoCorreoPagoDirectoCuota();
     document.getElementById("montoMinimo").textContent = money(usaCuotaIndividual ? minimoCuotaDocumento(documentoSeleccionado) : documentoSeleccionado.MtoCancelacionCliente);
     document.getElementById("deudaTotal").textContent = money(documentoSeleccionado.DeudaTotal);
@@ -1442,11 +1501,11 @@ function minimoCuotaDocumento(item) {
     if (esDocumentoCuotaIndividual()) {
         const cantidad = cantidadCuotasIndividual();
         if (esDocumentoCuotaIndividualGrupal()) {
-            return Number(item?.MtoCuotaCampania || 0);
+            return Number(propuestaContencion(item, cantidad)?.monto || 0);
         }
         return Number(item?.[`MtoCuotaCampania${cantidad}`] || item?.MtoCuotaCampania || cuotaDocumento(item) || 0);
     }
-    return Number(item?.MtoCuotaCampania || cuotaDocumento(item) || 0);
+    return Number(propuestaContencion(item, 1)?.monto || cuotaDocumento(item) || 0);
 }
 
 
@@ -1510,7 +1569,9 @@ function montoCastigoBajoSinExcepcion() {
 // Control "monto a cancelar mayor a la deuda total". No aplica a documentos de cuota ni a constancias.
 // Si la fuente no trae la deuda total no hay contra qué comparar y no se bloquea.
 function excesosSobreDeuda() {
-    if (!documentoSeleccionado || esCorreoCuota() || esDocumentoSipConstancia() || esDocumentoSipAtencion()) return [];
+    if (!documentoSeleccionado || esDocumentoSipConstancia() || esDocumentoSipAtencion()) return [];
+    const esCuotaIntegrante = esDocumentoCuotaIndividualGrupal() || esDocumentoCorreoPagoDirectoCuota();
+    if (esCorreoCuota() && !esCuotaIntegrante) return [];
 
     const comparar = (etiqueta, monto, deuda, toleranciaCentimos = 0, input = document.getElementById("cancelacion")) => (
         montoEnCentimos(deuda) > 0 && montoEnCentimos(monto) > montoEnCentimos(deuda) + toleranciaCentimos
@@ -1518,6 +1579,9 @@ function excesosSobreDeuda() {
             : []
     );
     const monto = Number(document.getElementById("cancelacion")?.value || 0);
+
+    // Cuota de un integrante: no puede pagar más que las cuotas elegidas con sus cargos.
+    if (esCuotaIntegrante) return comparar("", monto, cuotaDocumento(documentoSeleccionado));
 
     if (esDocumentoGrupal()) {
         return documentosResultadosActivos().flatMap(item => comparar(
@@ -1567,14 +1631,21 @@ function bloquearPorMontoMayorDeuda() {
     correosPreviewActuales = {};
     excesos.forEach(item => item.input?.classList.add("monto-sobre-deuda"));
 
-    const detalle = item => `${item.etiqueta ? `${item.etiqueta}: ` : ""}${money(item.monto)} supera la deuda total de ${money(item.deuda)} por ${money(item.monto - item.deuda)}.`;
+    const esCuota = esCorreoCuota();
+    const contencion = documentoSeleccionado?.Contencion;
+    const cuotasElegidas = esDocumentoCuotaIndividualGrupal() ? cantidadCuotasIndividual() : 1;
+    const pista = esCuota && contencion?.estado === "CAMPANA" && contencion.cuotas > cuotasElegidas
+        ? `<p>La contención del banco (${escapeHtml(money(contencion.monto))}) es por ${contencion.cuotas} cuotas juntas, no por ${cuotasElegidas}.</p>`
+        : "";
+    const detalle = item => `${item.etiqueta ? `${item.etiqueta}: ` : ""}${money(item.monto)} supera ${esCuota ? `los ${money(item.deuda)} que debe con cargos en ${cuotasElegidas} cuota${cuotasElegidas === 1 ? "" : "s"},` : `la deuda total de ${money(item.deuda)}`} por ${money(item.monto - item.deuda)}.`;
     const preview = document.getElementById("documentoPreview");
     if (preview) {
         preview.className = "documentos-preview-page";
         preview.innerHTML = `
             <div class="documentos-mail-warning documentos-monto-warning" role="alert">
-                <strong>El monto a cancelar es mayor a la deuda total</strong>
+                <strong>${esCuota ? "El monto es mayor a lo que debe en las cuotas elegidas" : "El monto a cancelar es mayor a la deuda total"}</strong>
                 ${excesos.map(item => `<p>${escapeHtml(detalle(item))}</p>`).join("")}
+                ${pista}
                 <p>Corrige el monto para ver el documento y generarlo.</p>
             </div>
         `;
@@ -1591,6 +1662,7 @@ function mensajeExcepcionCastigo() {
 
 function actualizarCondonacion() {
     const target = document.getElementById("condonacionEstimada");
+    actualizarAyudaContencion();
     if (!target || !documentoSeleccionado) return;
 
     if (esDocumentoPropia()) {
@@ -3553,7 +3625,7 @@ function construirPayloadGeneracion(formato, silencioso = false, permitirBorrado
     }
 
     if (!tieneExcepcion() && montoEnCentimos(cancelacion) < montoEnCentimos(minimo)) {
-        const base = esDocumentoCuotaIndividual() ? "la campaña de cuota" : "Mto CancelacionCliente";
+        const base = esDocumentoCuotaIndividual() ? "el monto que corresponde a esas cuotas" : "Mto CancelacionCliente";
         avisar(`El monto debe ser igual o mayor a ${money(minimo)} (${base}). Marca Excepcion si se permitira un monto menor.`, "warning");
         return null;
     }
