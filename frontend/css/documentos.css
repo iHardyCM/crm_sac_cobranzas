@@ -538,6 +538,23 @@ body {
     margin: 0;
 }
 
+.documentos-mail-warning.documentos-monto-warning {
+    border-color: #fca5a5;
+    background: #fef2f2;
+    color: #991b1b;
+}
+
+.documentos-monto-warning p + p {
+    margin-top: 6px;
+}
+
+body.crm-shell input.monto-sobre-deuda,
+body.crm-shell input.monto-sobre-deuda:focus,
+input.monto-sobre-deuda {
+    border-color: #dc2626 !important;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14) !important;
+}
+
 .documentos-preview-page h1,
 .documentos-preview-page h2 {
     margin: 0 0 12px;

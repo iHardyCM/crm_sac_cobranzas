@@ -1507,6 +1507,83 @@ function montoCastigoBajoSinExcepcion() {
 }
 
 
+// Control "monto a cancelar mayor a la deuda total". No aplica a documentos de cuota ni a constancias.
+// Si la fuente no trae la deuda total no hay contra qué comparar y no se bloquea.
+function excesosSobreDeuda() {
+    if (!documentoSeleccionado || esCorreoCuota() || esDocumentoSipConstancia() || esDocumentoSipAtencion()) return [];
+
+    const comparar = (etiqueta, monto, deuda, toleranciaCentimos = 0, input = document.getElementById("cancelacion")) => (
+        montoEnCentimos(deuda) > 0 && montoEnCentimos(monto) > montoEnCentimos(deuda) + toleranciaCentimos
+            ? [{ etiqueta, monto: Number(monto), deuda: Number(deuda), input }]
+            : []
+    );
+    const monto = Number(document.getElementById("cancelacion")?.value || 0);
+
+    if (esDocumentoGrupal()) {
+        return documentosResultadosActivos().flatMap(item => comparar(
+            `${valueOrDash(item.NomCliente)} (operación ${valueOrDash(item.Operacion)})`,
+            obtenerPagoPorOperacion(item.Operacion), item.DeudaTotal, 0,
+            document.querySelector(`.monto-grupal-input[data-operacion="${cssEscape(String(item.Operacion))}"]`),
+        ));
+    }
+    if (esDocumentoMibanco() && !esDocumentoMibancoCuotas()) {
+        return operacionesMibancoSeleccionadas().flatMap(item => comparar(
+            `Operación ${valueOrDash(item.Operacion)}`, pagoMibancoOperacion(item.Operacion), item.DeudaTotal, 0,
+            document.querySelector(`.mibanco-pago-input[data-operacion="${cssEscape(String(item.Operacion))}"]`),
+        ));
+    }
+    if (esDocumentoPropia()) {
+        const deuda = creditosPropiaSeleccionados().reduce((total, item) => total + Number(item.DeudaTotal || 0), 0);
+        return comparar("", monto, deuda);
+    }
+
+    const deuda = esDocumentoMibancoCuotas() ? totalDeudaMibanco() : documentoSeleccionado.DeudaTotal;
+    const exceso = comparar("", esDocumentoCastigoCorreo() ? montoCastigoActual() : monto, deuda);
+    if (exceso.length) return exceso;
+
+    // Con pagos en partes también cuenta la suma; se tolera un céntimo por pago por el redondeo de cuotas iguales.
+    let pagos = [];
+    if (esDocumentoCastigoAcuerdo() && modalidadCastigo() !== "un_pago") pagos = cronogramaCastigo().map(item => item.monto);
+    if (esDocumentoMibancoCuotas() || esDocumentoSip()) {
+        pagos = Array.from(document.querySelectorAll(".monto-mibanco")).map(input => Number(input.value || 0));
+    }
+    return comparar("Suma de los pagos", pagos.reduce((total, pago) => total + Number(pago || 0), 0), deuda, pagos.length);
+}
+
+
+function bloquearPorMontoMayorDeuda() {
+    const excesos = excesosSobreDeuda();
+    const bloqueado = excesos.length > 0;
+    document.querySelectorAll(".monto-sobre-deuda").forEach(input => input.classList.remove("monto-sobre-deuda"));
+    document.getElementById("btnGenerar")?.classList.toggle("hidden", bloqueado || esDocumentoSoloCorreo());
+    document.getElementById("panelPreview")?.classList.toggle("mail-only", bloqueado || esDocumentoSoloCorreo());
+    if (!bloqueado) return false;
+
+    clearTimeout(previewRealTimer);
+    ++previewRealRequest;
+    if (previewRealUrl) URL.revokeObjectURL(previewRealUrl);
+    previewRealUrl = null;
+    previewRealContext = null;
+    correosPreviewActuales = {};
+    excesos.forEach(item => item.input?.classList.add("monto-sobre-deuda"));
+
+    const detalle = item => `${item.etiqueta ? `${item.etiqueta}: ` : ""}${money(item.monto)} supera la deuda total de ${money(item.deuda)} por ${money(item.monto - item.deuda)}.`;
+    const preview = document.getElementById("documentoPreview");
+    if (preview) {
+        preview.className = "documentos-preview-page";
+        preview.innerHTML = `
+            <div class="documentos-mail-warning documentos-monto-warning" role="alert">
+                <strong>El monto a cancelar es mayor a la deuda total</strong>
+                ${excesos.map(item => `<p>${escapeHtml(detalle(item))}</p>`).join("")}
+                <p>Corrige el monto para ver el documento y generarlo.</p>
+            </div>
+        `;
+    }
+    document.getElementById("panelPreview")?.classList.remove("hidden");
+    return true;
+}
+
+
 function mensajeExcepcionCastigo() {
     return `El pago ingresado es menor que la campaña mínima ${money(documentoSeleccionado?.MtoCancelacionCliente || 0)}. Marca Excepción para permitirlo.`;
 }
@@ -1564,7 +1641,7 @@ function seleccionarFormato(formato) {
 
 
 function pintarPreviewDocumento() {
-    document.getElementById("panelPreview")?.classList.toggle("mail-only", esDocumentoSoloCorreo());
+    if (bloquearPorMontoMayorDeuda()) return;
     if (!esDocumentoSipConstancia() && !esDocumentoSipAtencion()) {
         document.getElementById("documentoPreview")?.classList.remove("sip-constancia-page", "sip-atencion-page");
         // El PDF real quita los márgenes de la hoja; al volver al borrador hay que restaurarlos.

@@ -174,6 +174,7 @@ elementos.documentoPreview = {
     querySelector: () => null,
 };
 context.document.querySelector = () => null;
+context.document.querySelectorAll = () => [];
 vm.runInContext(`
     pintarPreviewIndividual = pintarPreviewCuotaIndividual = pintarPreviewGrupal = () => {};
     pintarPreviewCorreo = programarPreviewReal = () => {};
@@ -184,5 +185,25 @@ for (const documento of ["transaccion_cancelacion", "compromiso_cuota_individual
     vm.runInContext("pintarPreviewDocumento()", context);
     assert.ok(!clases.has("documentos-preview-real"), documento);
 }
+
+// Monto a cancelar mayor a la deuda total: bloquea la cancelación; igual a la deuda se permite; las cuotas no aplican.
+const excesos = () => vm.runInContext("excesosSobreDeuda().length", context);
+vm.runInContext("documentoSeleccionado.DeudaTotal = 2000", context);
+elementos.excepcionDocumento.checked = true;
+elementos.modalidadCastigo.value = "un_pago";
+for (const documento of ["transaccion_cancelacion", "vigente_individual_cancelacion", "ccm_cancelacion", "castigo_individual_convenio", "correo_pago_directo_cancelacion"]) {
+    tipo = documento;
+    elementos.cancelacion.value = "2000";
+    assert.equal(excesos(), 0, documento);
+    elementos.cancelacion.value = "2000.01";
+    assert.equal(excesos(), 1, documento);
+}
+for (const documento of ["compromiso_cuota_individual", "vigente_individual_cuota", "ccm_cuota", "correo_pago_directo_cuota"]) {
+    tipo = documento;
+    assert.equal(excesos(), 0, documento);
+}
+tipo = "transaccion_cancelacion";
+vm.runInContext("documentoSeleccionado.DeudaTotal = null", context);
+assert.equal(excesos(), 0, "sin deuda total no se bloquea");
 
 console.log("Correos de carteras vigentes y asuntos CSM/IND: OK");
