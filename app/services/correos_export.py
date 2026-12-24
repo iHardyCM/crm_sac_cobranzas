@@ -1,4 +1,4 @@
-"""Archivos de la base de correos: base para Teleprom (por cliente y, en MiBanco, por operación) y Excel de control.
+"""Archivos de la base de correos: base para Teleprom (por cliente y por operación) y Excel de control.
 Desde la fase 1c (14/12/2026) cada archivo se baja directo con su botón; ya no se arma un .zip."""
 from __future__ import annotations
 
@@ -74,20 +74,37 @@ def bases(r: Dict[str, Any]) -> Dict[str, bytes]:
             f"BASE_CORREOS_{cartera.codigo}_{fecha}_CLIENTE.xlsx": _libro(("BASE", base, cols, num)),
             f"BASE_CORREOS_{cartera.codigo}_{fecha}_OPERACION.xlsx": _libro(("BASE", r["operaciones"], cols_op, num)),
         }
+    if cartera.perfil == "GENERAL":     # SIP y propias (24/12/2026)
+        montos = ["DEUDA_TOTAL", "CAPITAL", "IMPORTE_CANCELACION"]
+        num = {"numeros": montos, "texto": ("DOCUMENTO", "OPERACION")}
+        cliente = base.rename(columns={"IMPORTE": "IMPORTE_CANCELACION", "MARCA": "ORIGEN_IMPORTE"})
+        operacion = r["operaciones"].rename(columns={"IMPORTE": "IMPORTE_CANCELACION", "IMPORTE_FUENTE": "ORIGEN_IMPORTE"})
+        inicio, fin = ["DOCUMENTO", "EMAIL", "NOMBRE"], montos + ["ORIGEN_IMPORTE", "FUENTE"]
+        return {
+            f"BASE_CORREOS_{cartera.codigo}_{fecha}_CLIENTE.xlsx": _libro(("BASE", cliente, inicio + fin, num)),
+            f"BASE_CORREOS_{cartera.codigo}_{fecha}_OPERACION.xlsx":
+                _libro(("BASE", operacion, inicio + ["OPERACION"] + fin, num)),
+        }
     # Teleprom con importe (Interbank): Nombre, Dato1 documento, Dato2 marca del importe, Dato3 fuente del correo,
     # Dato5 deuda total y Dato6 importe de cancelación, como texto con separador de miles.
-    teleprom = pd.DataFrame({
-        "Correo": base.EMAIL, "Nombre": base.NOMBRE, "Dato1": base.DOCUMENTO, "Dato2": base.MARCA,
-        "Dato3": base.FUENTE, "Dato4": "", "Dato5": base.DEUDA_TOTAL.map(monto_texto),
-        "Dato6": base.IMPORTE.map(monto_texto)})
+    # Por operación (24/12/2026): los montos son los de cada cuenta y Dato4 lleva el número de cuenta (CJ).
+    def teleprom(df, marca, operacion):
+        return pd.DataFrame({
+            "Correo": df.EMAIL, "Nombre": df.NOMBRE, "Dato1": df.DOCUMENTO, "Dato2": df[marca], "Dato3": df.FUENTE,
+            "Dato4": df.OPERACION if operacion else "", "Dato5": df.DEUDA_TOTAL.map(monto_texto),
+            "Dato6": df.IMPORTE.map(monto_texto)})
     cols = ["Correo", "Nombre", "Dato1", "Dato2", "Dato3", "Dato4", "Dato5", "Dato6"]
-    return {f"BASE_CORREOS_{cartera.codigo}_{fecha}.xlsx":
-            _libro(("BASE", teleprom, cols, {"texto": ("Dato1", "Dato5", "Dato6")}))}
+    formato = {"texto": ("Dato1", "Dato4", "Dato5", "Dato6")}
+    return {
+        f"BASE_CORREOS_{cartera.codigo}_{fecha}_CLIENTE.xlsx": _libro(("BASE", teleprom(base, "MARCA", False), cols, formato)),
+        f"BASE_CORREOS_{cartera.codigo}_{fecha}_OPERACION.xlsx":
+            _libro(("BASE", teleprom(r["operaciones"], "IMPORTE_FUENTE", True), cols, formato)),
+    }
 
 
 ETIQUETAS = [
     ("clientes", "Clientes en la asignación"), ("cuentas", "Cuentas u operaciones en la asignación"),
-    ("cuentas_excluidas_tipo", "Cuentas excluidas por tipo de cartera"),
+    ("cuentas_excluidas_tipo", "Cuentas excluidas (tipo de cartera o fuera del SAC)"),
     ("clientes_solo_excluidas", "Clientes que solo tienen cuentas excluidas"),
     ("clientes_con_correo", "Clientes de la asignación con algún correo"),
     ("correos_candidatos", "Correos candidatos (cliente + correo)"), ("correos_quitados", "Correos quitados"),
@@ -97,6 +114,7 @@ ETIQUETAS = [
     ("importe_base", "Importe de cancelación de los clientes de la base"),
     ("revisar", "Correos para revisar (hoja REVISAR)"), ("sospechosos", "Correos con dominio sospechoso"),
     ("corregidos", "Correos de la base que entraron corregidos (hoja CORREGIDOS)"),
+    ("compartidos", "Correos repetidos en 3 o más clientes (hoja COMPARTIDOS; no se quitan)"),
     ("invalidos", "Correos inválidos de la cartera para corregir (hoja INVALIDOS)"),
     ("correos_otras_carteras", "Correos de clientes de otras carteras (no son de esta base; no se cuentan)"),
 ]
@@ -111,7 +129,7 @@ def control(r: Dict[str, Any]) -> bytes:
     ws["A1"].font = Font(name="Arial", size=11, bold=True)
     ws.append([])
     for k, etiqueta in ETIQUETAS:
-        if res.get(k) is not None and not (k == "filas_por_operacion" and cartera.perfil != "MIBANCO"):
+        if res.get(k) is not None:
             ws.append([etiqueta, res[k]])
             if k.endswith("_base") and isinstance(res[k], float):
                 ws.cell(ws.max_row, 2).number_format = "#,##0.00"
@@ -137,6 +155,13 @@ def control(r: Dict[str, Any]) -> bytes:
     if cartera.perfil == "TELEPROM_IMPORTE":
         reglas += [("Tipo de cartera", "No van cancelación con/sin nota de abono ni transacción"),
                    ("Dato6", "Óptimo de cada cuenta; sin óptimo, su capital (Dato2 = CAPITAL u OPTIMO+CAPITAL)")]
+    reglas.append(("Correos de relleno", "Salen a@…, notiene@…, 0@…, etc. (hoja QUITADOS); «Está bien, usarlo» los devuelve"))
+    if cartera.perfil == "GENERAL":
+        reglas += [("Importe de cancelación", cartera.regla_importe),
+                   ("Cuentas por revisar", "Si una cuenta está en otra moneda o repetida con montos distintos, el cliente "
+                                           "sale (hoja REVISAR_CUENTAS)")]
+    if cartera.quitar_pago:
+        reglas.append(("Condición PAGO", "No van los clientes con condición «PAGO [mes]»"))
     if cartera.revisar_moneda:
         reglas.append(("Moneda", "Si una operación tiene capital mayor que su deuda total, el cliente sale hasta revisarlo"))
     for fila in reglas:
@@ -155,12 +180,17 @@ def control(r: Dict[str, Any]) -> bytes:
     hoja(wb, "REVISAR", r["revisar"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO_REVISION", "CONDICION", "ESTADO_PDP",
                                        "ESTADO_SEGUIMIENTO", "DEUDA_TOTAL", "CAPITAL", "IMPORTE"],
          texto=("DOCUMENTO",), numeros=("DEUDA_TOTAL", "CAPITAL", "IMPORTE"))
-    if cartera.perfil == "TELEPROM_IMPORTE":
+    if cartera.perfil in ("TELEPROM_IMPORTE", "GENERAL"):
         hoja(wb, "IMPORTE_CON_CAPITAL", r["con_capital"], ["DOCUMENTO", "OPERACION", "NOMBRE", "SUBTIPO", "CAPITAL"],
              texto=("DOCUMENTO", "OPERACION"), numeros=("CAPITAL",))
     if cartera.revisar_moneda:
         hoja(wb, "REVISAR_MONEDA", r["moneda"], ["DOCUMENTO", "OPERACION", "NOMBRE", "MONEDA", "DEUDA_TOTAL", "CAPITAL"],
              texto=("DOCUMENTO", "OPERACION"), numeros=("DEUDA_TOTAL", "CAPITAL"))
+    if cartera.perfil == "GENERAL":
+        hoja(wb, "REVISAR_CUENTAS", r["moneda"], ["DOCUMENTO", "OPERACION", "NOMBRE", "MONEDA", "DEUDA_TOTAL", "CAPITAL",
+                                                  "IMPORTE", "REVISION"],
+             texto=("DOCUMENTO", "OPERACION"), numeros=("DEUDA_TOTAL", "CAPITAL", "IMPORTE"))
+    hoja(wb, "COMPARTIDOS", r["compartidos"], ["EMAIL", "CLIENTES", "DOCUMENTO", "NOMBRE", "FUENTE"], texto=("DOCUMENTO",))
     hoja(wb, "DOMINIOS_SOSPECHOSOS", r["sospechosos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "OBSERVACION"], texto=("DOCUMENTO",))
     hoja(wb, "INVALIDOS", r["invalidos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"], texto=("DOCUMENTO",))
     hoja(wb, "CORREGIDOS", r["base"][r["base"].CORREGIDO_DE.notna()].drop_duplicates(["CLAVE", "EMAIL"]),
@@ -172,7 +202,7 @@ def control(r: Dict[str, Any]) -> bytes:
 
 
 def archivos(r: Dict[str, Any]) -> Dict[str, Tuple[str, bytes]]:
-    """{tipo: (nombre, contenido)} con tipo base · operacion (solo MiBanco) · control, para bajarlos uno a uno."""
+    """{tipo: (nombre, contenido)} con tipo base · operacion · control, para bajarlos uno a uno."""
     salida: Dict[str, Tuple[str, bytes]] = {}
     for nombre, contenido in bases(r).items():
         salida["operacion" if nombre.endswith("_OPERACION.xlsx") else "base"] = (nombre, contenido)

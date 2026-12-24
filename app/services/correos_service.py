@@ -15,6 +15,14 @@ Decisiones de Hardy (14/12/2026):
   - MiBanco: documento, email, nombre, deuda total y capital, por cliente y por operación. Una operación con capital
     mayor que su deuda total (posible moneda distinta) saca al cliente de la base hasta revisarlo.
   - Dominios mal escritos: los corrige Hardy; aquí solo se marcan (no se quitan ni se corrigen).
+
+Fase 2 (24/12/2026): SIP (132) y propias (137, 148), por cliente y por operación, con importe de cancelación según la
+regla de campaña de cada cartera (generador_descargas, una sola fuente). Los correos de relleno (a@gmail.com,
+notiene@…, -@…) salen de la base en todas las carteras; «Está bien, usarlo» los devuelve.
+
+Compartamos (124, 126, 128, 133, 144), también el 24/12/2026: hoy no se le envía, queda lista por si se necesita.
+La deuda total sale del SAC (en 126 y 128 la asignación la trae por cliente, no por operación). En las vigentes también
+el capital, y la operación que ya no está en el SAC no va (pagó o salió). Todas las carteras bajan base por operación.
 """
 from __future__ import annotations
 
@@ -25,14 +33,17 @@ import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import pandas as pd
 from sqlalchemy import text
 
-from app.services.generador_descargas import clave_documento, texto_operacion
+from app.services.generador_descargas import (campania_cuenta_castigo, campania_cuenta_ibk_propia,
+                                              campania_cuenta_sip, clave_documento,
+                                              texto_operacion)
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +65,7 @@ DOMINIOS_MAL_ESCRITOS = {
     "gmail.comp": "gmail.com", "gmail.cm": "gmail.com", "gmail.om": "gmail.com", "gmail.coml": "gmail.com",
     "gmal.com": "gmail.com", "gmil.com": "gmail.com", "gmali.com": "gmail.com", "hotmail.comp": "hotmail.com",
     "hotmail.cm": "hotmail.com", "hotmail.om": "hotmail.com", "hotmil.com": "hotmail.com", "outlook.con": "outlook.com",
-    "outlook.cm": "outlook.com", "yahoo.con": "yahoo.com", "yahoo.cm": "yahoo.com",
+    "gmsil.com": "gmail.com", "outlook.cm": "outlook.com", "yahoo.con": "yahoo.com", "yahoo.cm": "yahoo.com",
 }
 VACIOS = {"", "NAN", "NONE", "NULL", "NAT", "<NA>"}
 
@@ -85,6 +96,37 @@ def observacion_dominio(email: str) -> Optional[str]:
         return "Dominio de correo temporal"
     if dominio in DOMINIOS_MAL_ESCRITOS:
         return f"¿Mal escrito? Sugerido: {DOMINIOS_MAL_ESCRITOS[dominio]}"
+    return None
+
+
+# Correos de relleno: lo que se escribe cuando el cliente no tiene correo (Hardy, 24/12/2026).
+RELLENO_PALABRAS = {"no", "not", "na", "nn", "ninguno", "ninguna", "nada", "sinemail", "sinmail", "sincorreo",
+                    "nocorreo", "noemail", "nomail", "correo", "email", "test", "prueba", "noregistra", "nodisponible"}
+RELLENO_NO_TIENE = re.compile(r"^no(tiene|tienen|tien|tengo|teng|tenien|tine|posee|cuenta)")
+DOMINIOS_PUBLICOS = {"gmail.com", "hotmail.com", "hotmail.es", "outlook.com", "outlook.es", "live.com", "yahoo.com",
+                     "yahoo.es", "icloud.com", "msn.com", "iclaro.com.pe", "claro.com", "claro.com.pe", "movistar.pe"}
+RELLENO_DOMINIOS = {"sincorreo.com", "nocorreo.com", "notiene.com", "noemail.com", "sinemail.com"}
+
+
+def relleno(email: str) -> Optional[str]:
+    """Motivo si el correo es de relleno (nadie lo recibe o es de un desconocido); None si parece real."""
+    if "@" not in email:
+        return None
+    usuario, dominio = email.rsplit("@", 1)
+    if dominio in RELLENO_DOMINIOS:
+        return "dominio de «sin correo»"
+    u = re.sub(r"[^a-z0-9]", "", usuario.split("+")[0])
+    if not u:
+        return "usuario sin letras ni números"
+    # En un dominio propio, j@empresa.pe puede ser real: estas dos reglas solo valen en correos públicos
+    if dominio in DOMINIOS_PUBLICOS and len(set(u)) == 1:
+        return "un solo carácter, suelto o repetido"
+    if dominio in DOMINIOS_PUBLICOS and u.isdigit() and len(u) <= 3:
+        return "usuario de 1 a 3 números"
+    if u in RELLENO_PALABRAS or RELLENO_NO_TIENE.match(u):
+        return "dice que no tiene correo"
+    if dominio == "gmail.com" and len(u) < 6:
+        return "Gmail no permite usuarios de menos de 6 caracteres"
     return None
 
 
@@ -482,6 +524,8 @@ def anular_carga(conn, id_carga: int) -> bool:
 # ---------------------------------------------------------------- asignación por cartera
 COLUMNAS_CUENTA = ["CLAVE", "DOCUMENTO", "OPERACION", "NOMBRE", "DEUDA_TOTAL", "CAPITAL", "IMPORTE",
                    "IMPORTE_FUENTE", "EXCLUIDA", "SUBTIPO", "MONEDA", "EMAILS"]
+# REVISION (opcional, fase 2): motivo por el que los montos de la cuenta no son confiables; saca al cliente.
+COLUMNAS_CUENTA_REVISION = COLUMNAS_CUENTA + ["REVISION"]
 
 
 def _requeridas(df: pd.DataFrame, nombres: Sequence[str]) -> Dict[str, str]:
@@ -555,6 +599,170 @@ def cuentas_interbank(df: pd.DataFrame) -> pd.DataFrame:
     return salida[COLUMNAS_CUENTA]
 
 
+MONEDA_EXTRANJERA = re.compile(r"USD|DOL|US\$", re.I)
+
+
+def _con_revision(df: pd.DataFrame, salida: pd.DataFrame, otra_moneda: pd.Series) -> pd.DataFrame:
+    """Marca las cuentas en otra moneda y las repetidas con montos distintos. Una fila idéntica cuenta una vez."""
+    salida["CLAVE"] = salida.DOCUMENTO.map(clave_documento)
+    salida["REVISION"] = otra_moneda.map({True: "cuenta en otra moneda", False: None}).astype(object)
+    salida = salida[(salida.CLAVE != "") & (salida.CLAVE != "0")]
+    montos = ["CLAVE", "OPERACION", "DEUDA_TOTAL", "CAPITAL", "IMPORTE"]
+    correos = salida.groupby(["CLAVE", "OPERACION"]).EMAILS.agg(lambda s: list(dict.fromkeys(e for x in s for e in x)))
+    salida = salida.drop_duplicates(montos).copy()
+    salida["EMAILS"] = [correos[(k, o)] for k, o in zip(salida.CLAVE, salida.OPERACION)]
+    repetida = salida.duplicated(["CLAVE", "OPERACION"], keep=False)
+    salida.loc[repetida, "REVISION"] = "cuenta repetida con montos distintos"
+    return salida[COLUMNAS_CUENTA_REVISION].reset_index(drop=True)
+
+
+def _campania(df: pd.DataFrame, columnas: Dict[str, Optional[str]], regla) -> Tuple[List[Any], List[Any]]:
+    """Importe y fuente por cuenta con la regla de campaña del generador."""
+    datos = {k: (_num(df[real]) if real else pd.Series(None, index=df.index, dtype=object)) for k, real in columnas.items()}
+    filas = pd.DataFrame(datos).astype(object)
+    filas = filas.where(pd.notna(filas), None).to_dict("records")
+    r = [regla(f) for f in filas]
+    return ([float(x["campania"]) if x["campania"] is not None else None for x in r], [x["fuente"] for x in r])
+
+
+def _importe_o_capital(importe: List[Any], fuente: List[Any], capital: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    """Sin campaña se usa el capital (regla general de Hardy), con marca CAPITAL."""
+    importe = pd.Series(importe, index=capital.index, dtype=float)
+    fuente = pd.Series(fuente, index=capital.index, dtype=object)
+    usa_capital = importe.isna() & (capital.fillna(0) > 0)
+    return importe.where(~usa_capital, capital), fuente.where(~usa_capital, "CAPITAL")
+
+
+def _en_moneda_extranjera(df: pd.DataFrame, columna: Optional[str]) -> pd.Series:
+    if not columna:
+        return pd.Series(False, index=df.index)
+    return df[columna].fillna("").astype(str).map(lambda m: bool(MONEDA_EXTRANJERA.search(m)))
+
+
+def cuentas_sip(df: pd.DataFrame) -> pd.DataFrame:
+    """132: actualizacionfoh. Importe = LTD_PLUS → LTD_ESPECIAL_FERIA → LTD; sin ninguno, capital (con marca)."""
+    c = _requeridas(df, ("DNI", "NUM_CUENTA_ORI", "NOMBRE_COMPLETO", "SLD_TOTAL_ASIG", "SLD_CAPITAL_ASIG",
+                         "LTD_PLUS", "LTD_ESPECIAL_FERIA", "LTD"))
+    capital = _num(df[c["SLD_CAPITAL_ASIG"]])
+    importe, fuente = _importe_o_capital(
+        *_campania(df, {k: c[k] for k in ("LTD_PLUS", "LTD_ESPECIAL_FERIA", "LTD")}, campania_cuenta_sip), capital)
+    tipo = _columna(df, ("TIPO_CARTERA",))
+    return _con_revision(df, pd.DataFrame({
+        "DOCUMENTO": df[c["DNI"]].map(documento_texto),
+        "OPERACION": df[c["NUM_CUENTA_ORI"]].map(texto_operacion),
+        "NOMBRE": df[c["NOMBRE_COMPLETO"]].fillna("").astype(str).str.split().str.join(" "),
+        "DEUDA_TOTAL": _num(df[c["SLD_TOTAL_ASIG"]]), "CAPITAL": capital,
+        "IMPORTE": importe, "IMPORTE_FUENTE": fuente, "EXCLUIDA": None,
+        "SUBTIPO": df[tipo] if tipo else None, "MONEDA": None,
+        "EMAILS": _emails_fila(df, columnas_email(df)),
+    }), pd.Series(False, index=df.index))
+
+
+def cuentas_ibk_propia(df: pd.DataFrame) -> pd.DataFrame:
+    """137: CARTERA_IBK_PROPIA. Deuda = capital + interés regular + compensatorio (igual que Documentos).
+    Importe = IMPORTE_CANCELACION; sin dato, capital. Los intereses no vienen en soles: una cuenta en otra moneda
+    saca al cliente hasta revisarla."""
+    c = _requeridas(df, ("NRO_DOCUMENTO", "CJ", "CAPITAL", "CAPITAL_MN", "INTERES_REGULAR", "INTERES_COMPENSATORIO",
+                         "IMPORTE_CANCELACION", "PRIMER_NOMBRE", "APELLIDO_PATERNO"))
+    nombres = [_columna(df, (x,)) for x in ("PRIMER_NOMBRE", "SEGUNDO_NOMBRE", "APELLIDO_PATERNO", "APELLIDO_MATERNO")]
+    capital = _num(df[c["CAPITAL"]])
+    capital_mn = _num(df[c["CAPITAL_MN"]])
+    importe, fuente = _campania(df, {"IMPORTE_CANCELACION": c["IMPORTE_CANCELACION"], "CAPITAL": c["CAPITAL"]},
+                                campania_cuenta_ibk_propia)
+    moneda = _columna(df, ("MONEDA",))
+    otra = _en_moneda_extranjera(df, moneda) | ((capital - capital_mn).abs() > 0.01)
+    return _con_revision(df, pd.DataFrame({
+        "DOCUMENTO": df[c["NRO_DOCUMENTO"]].map(documento_texto),
+        "OPERACION": df[c["CJ"]].map(texto_operacion),
+        "NOMBRE": df[[n for n in nombres if n]].fillna("").astype(str).agg(" ".join, axis=1).str.split().str.join(" "),
+        "DEUDA_TOTAL": capital.fillna(0) + _num(df[c["INTERES_REGULAR"]]).fillna(0)
+                       + _num(df[c["INTERES_COMPENSATORIO"]]).fillna(0),
+        "CAPITAL": capital, "IMPORTE": pd.Series(importe, index=df.index, dtype=float),
+        "IMPORTE_FUENTE": pd.Series(fuente, index=df.index, dtype=object), "EXCLUIDA": None, "SUBTIPO": None,
+        "MONEDA": df[moneda] if moneda else None,
+        "EMAILS": _emails_fila(df, columnas_email(df)),
+    }), otra)
+
+
+def cuentas_sip_propia(df: pd.DataFrame) -> pd.DataFrame:
+    """148: propia_financieraoh. Importe = 50 % del capital de cada cuenta (misma referencia que Documentos)."""
+    c = _requeridas(df, ("DOCUMENTO", "NUM_CUENTA_ORIGEN", "TITULAR", "DEUDA_TOTAL", "CAPITAL"))
+    capital = _num(df[c["CAPITAL"]])
+    con_capital = capital.fillna(0) > 0
+    moneda = _columna(df, ("MONEDA",))
+    mitad = capital.map(lambda v: None if pd.isna(v) or v <= 0 else float(
+        (Decimal(str(v)) * Decimal("0.5")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)))
+    return _con_revision(df, pd.DataFrame({
+        "DOCUMENTO": df[c["DOCUMENTO"]].map(documento_texto),
+        "OPERACION": df[c["NUM_CUENTA_ORIGEN"]].map(texto_operacion),
+        "NOMBRE": df[c["TITULAR"]].fillna("").astype(str).str.split().str.join(" "),
+        "DEUDA_TOTAL": _num(df[c["DEUDA_TOTAL"]]), "CAPITAL": capital, "IMPORTE": mitad.astype(float),
+        "IMPORTE_FUENTE": con_capital.map({True: "50% CAPITAL", False: None}).astype(object),
+        "EXCLUIDA": None, "SUBTIPO": None, "MONEDA": df[moneda] if moneda else None,
+        "EMAILS": _emails_fila(df, columnas_email(df)),
+    }), _en_moneda_extranjera(df, moneda))
+
+
+FUERA_DEL_SAC = "NO ESTÁ EN EL SAC"
+SQL_SAC = """
+    SELECT S.[Cod Operación] AS OPERACION, S.SdoCapital AS CAPITAL, S.Deuda_Total AS DEUDA, S.SEGMENTO, S.FechaCarga AS FECHA
+    FROM Desarrollo.dbo.SAC_CAR_BIZNESCOB AS S WITH (NOLOCK)"""
+
+
+def _clave_operacion(valor: Any) -> str:
+    return "" if valor is None or pd.isna(valor) else texto_operacion(valor).strip().lstrip("0")
+
+
+def preparar_sac(sac: pd.DataFrame) -> pd.DataFrame:
+    """Una fila por operación: la carga más reciente y, como Documentos, nunca la de INCENTIVO DOBLE."""
+    sac = sac[sac.SEGMENTO.fillna("").astype(str).str.strip().str.upper() != "INCENTIVO DOBLE"].copy()
+    sac["CLAVE_OP"] = sac.OPERACION.map(_clave_operacion)
+    sac["FECHA"] = pd.to_datetime(sac.FECHA, errors="coerce")
+    sac = sac[sac.CLAVE_OP != ""].sort_values("FECHA").drop_duplicates("CLAVE_OP", keep="last").set_index("CLAVE_OP")
+    return pd.DataFrame({"CAPITAL": _num(sac.CAPITAL), "DEUDA": _num(sac.DEUDA), "FECHA": sac.FECHA})
+
+
+def cuentas_compartamos_vigente(documento: str, nombre: str):
+    """126, 128 y 133: capital y deuda de cada operación según el SAC. La campaña de las vigentes es el capital."""
+    def normalizar(df: pd.DataFrame, sac: pd.DataFrame) -> pd.DataFrame:
+        c = _requeridas(df, (documento, "OPERACION", nombre))
+        k = df[c["OPERACION"]].map(_clave_operacion)
+        en_sac = k.isin(set(sac.index))
+        if not en_sac.any():
+            raise CorreosInvalido("Ninguna operación de la asignación está en el SAC: revisa que el SAC esté cargado.")
+        capital = k.map(sac.CAPITAL).astype(float)
+        importe = capital.where(capital > 0)
+        salida = _con_revision(df, pd.DataFrame({
+            "DOCUMENTO": df[c[documento]].map(documento_texto), "OPERACION": df[c["OPERACION"]].map(texto_operacion),
+            "NOMBRE": df[c[nombre]].fillna("").astype(str).str.split().str.join(" "),
+            "DEUDA_TOTAL": k.map(sac.DEUDA).astype(float), "CAPITAL": capital, "IMPORTE": importe,
+            "IMPORTE_FUENTE": importe.notna().map({True: "SALDO CAPITAL", False: None}).astype(object),
+            "EXCLUIDA": en_sac.map({True: None, False: FUERA_DEL_SAC}).astype(object), "SUBTIPO": None, "MONEDA": None,
+            "EMAILS": _emails_fila(df, columnas_email(df)),
+        }), pd.Series(False, index=df.index))
+        salida.attrs["fecha_sac"] = sac.FECHA[sac.index.isin(set(k))].max()
+        return salida
+    return normalizar
+
+
+def cuentas_compartamos_castigo(df: pd.DataFrame, sac: pd.DataFrame) -> pd.DataFrame:
+    """124 y 144: capital de la asignación; importe = (1 − Porcent_Camp) × SdoCap; deuda total del SAC, si la trae."""
+    c = _requeridas(df, ("NUMDOC", "OPERACION", "NOMCLIENTE", "SDOCAP", "SDOCAPSOLES", "PORCENT_CAMP"))
+    capital, soles = _num(df[c["SDOCAP"]]), _num(df[c["SDOCAPSOLES"]])
+    k = df[c["OPERACION"]].map(_clave_operacion)
+    importe, fuente = _campania(df, {"SdoCap": c["SDOCAP"], "Porcent_Camp": c["PORCENT_CAMP"]}, campania_cuenta_castigo)
+    salida = _con_revision(df, pd.DataFrame({
+        "DOCUMENTO": df[c["NUMDOC"]].map(documento_texto), "OPERACION": df[c["OPERACION"]].map(texto_operacion),
+        "NOMBRE": df[c["NOMCLIENTE"]].fillna("").astype(str).str.split().str.join(" "),
+        "DEUDA_TOTAL": k.map(sac.DEUDA).astype(float), "CAPITAL": capital,
+        "IMPORTE": pd.Series(importe, index=df.index, dtype=float).round(2),
+        "IMPORTE_FUENTE": pd.Series(fuente, index=df.index, dtype=object).replace({"PORCENT_CAMP": "CAMPAÑA"}),
+        "EXCLUIDA": None, "SUBTIPO": None, "MONEDA": None, "EMAILS": _emails_fila(df, columnas_email(df)),
+    }), (capital - soles).abs() > 0.01)
+    salida.attrs["fecha_sac"] = sac.FECHA[sac.index.isin(set(k))].max()
+    return salida
+
+
 @dataclass
 class CarteraCorreos:
     idcartera: int
@@ -562,9 +770,15 @@ class CarteraCorreos:
     codigo: str                      # para el nombre del archivo
     sql: str
     normalizar: Any
-    perfil: str                      # MIBANCO o TELEPROM_IMPORTE
+    perfil: str                      # MIBANCO, TELEPROM_IMPORTE o GENERAL (cliente y operación, con importe)
     revisar_moneda: bool = False
+    regla_importe: str = ""          # se muestra en el Excel de control
+    usa_sac: bool = False            # Compartamos: normalizar recibe también el SAC
+    quitar_pago: bool = False        # vigentes: no va el cliente con condición «PAGO [mes]»
 
+
+REGLA_CASTIGO = "(1 − Porcent_Camp) × capital; sin campaña, el capital. Deuda total del SAC (vacía si no la trae)"
+REGLA_VIGENTE = "Saldo capital del SAC (la campaña de las vigentes es el capital). Las operaciones fuera del SAC no van"
 
 CARTERAS: Dict[int, CarteraCorreos] = {
     112: CarteraCorreos(112, "MiBanco castigo", "MIBANCO", """
@@ -576,6 +790,34 @@ CARTERAS: Dict[int, CarteraCorreos] = {
         SELECT A.* FROM Desarrollo.dbo.Actualizacion_Interbank AS A WITH (NOLOCK)
         WHERE A.PERIODO = (SELECT MAX(PERIODO) FROM Desarrollo.dbo.Actualizacion_Interbank WITH (NOLOCK))""",
         cuentas_interbank, "TELEPROM_IMPORTE"),
+    132: CarteraCorreos(132, "SIP", "SIP",
+        "SELECT F.* FROM Desarrollo.dbo.actualizacionfoh AS F WITH (NOLOCK)", cuentas_sip, "GENERAL",
+        regla_importe="LTD_PLUS; si no hay, LTD_ESPECIAL_FERIA; si no hay, LTD; sin ninguno, el capital (marca CAPITAL)"),
+    137: CarteraCorreos(137, "Propia Interbank", "PROPIA_IBK",
+        "SELECT P.* FROM Desarrollo.dbo.CARTERA_IBK_PROPIA AS P WITH (NOLOCK)", cuentas_ibk_propia, "GENERAL",
+        regla_importe="IMPORTE_CANCELACION; sin dato, el capital (marca CAPITAL). "
+                      "Deuda total = capital + interés regular + interés compensatorio"),
+    148: CarteraCorreos(148, "Propia SIP", "PROPIA_SIP",
+        "SELECT P.* FROM Desarrollo.dbo.propia_financieraoh AS P WITH (NOLOCK)", cuentas_sip_propia, "GENERAL",
+        regla_importe="50 % del capital de cada cuenta"),
+    124: CarteraCorreos(124, "Compartamos castigo individual", "COMP_CASTIGO_IND",
+        "SELECT C.* FROM Desarrollo.dbo.compartamos_castigo AS C WITH (NOLOCK)", cuentas_compartamos_castigo, "GENERAL",
+        regla_importe=REGLA_CASTIGO, usa_sac=True),
+    144: CarteraCorreos(144, "Compartamos castigo grupal", "COMP_CASTIGO_GRU",
+        "SELECT C.* FROM Desarrollo.dbo.compartamos_grupal_castigo AS C WITH (NOLOCK)", cuentas_compartamos_castigo,
+        "GENERAL", regla_importe=REGLA_CASTIGO, usa_sac=True),
+    126: CarteraCorreos(126, "Compartamos vigente individual", "COMP_VIGENTE_IND",
+        "SELECT C.* FROM Desarrollo.dbo.compartamos_individual AS C WITH (NOLOCK)",
+        cuentas_compartamos_vigente("NUMDOC", "NOMCLIENTE"), "GENERAL", regla_importe=REGLA_VIGENTE, usa_sac=True,
+        quitar_pago=True),
+    128: CarteraCorreos(128, "Compartamos vigente CCM", "COMP_VIGENTE_CCM",
+        "SELECT C.* FROM Desarrollo.dbo.compartamos_ccm AS C WITH (NOLOCK)",
+        cuentas_compartamos_vigente("DNI", "NOMBRE_CLIENTE"), "GENERAL", regla_importe=REGLA_VIGENTE, usa_sac=True,
+        quitar_pago=True),
+    133: CarteraCorreos(133, "Compartamos vigente grupal", "COMP_VIGENTE_GRU",
+        "SELECT C.* FROM Desarrollo.dbo.compartamos_grupal AS C WITH (NOLOCK)",
+        cuentas_compartamos_vigente("NUMDOCUMENTO", "NOMCLIENTE"), "GENERAL", regla_importe=REGLA_VIGENTE, usa_sac=True,
+        quitar_pago=True),
 }
 
 
@@ -619,27 +861,35 @@ def sugerencia(email: str) -> str:
 def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.DataFrame,
           supresion: Dict[str, str], lista_negra: Tuple[set, set], opciones: Opciones,
           revisar_moneda: bool = False, correcciones: Optional[Dict[str, str]] = None,
-          descartados: Optional[set] = None) -> Dict[str, Any]:
+          descartados: Optional[set] = None, validos: Optional[set] = None,
+          quitar_pago: bool = False) -> Dict[str, Any]:
     """cuentas: COLUMNAS_CUENTA. estado: {clave: {CONDICION, ESTADO_PDP, ESTADO_SEGUIMIENTO}}.
     correos: [CLAVE, EMAIL, FUENTE] (otras fuentes; los de la asignación salen de cuentas.EMAILS).
     supresion: {email: motivo}. lista_negra: (claves, emails) que aplican a la cartera.
     correcciones: {correo original: corregido}; el corregido reemplaza al original antes de revisar devoluciones."""
     correcciones = correcciones or {}
     descartados = descartados or set()   # correos que Hardy marcó como imposibles de corregir (fase 1d)
+    validos = validos or set()           # correos marcados «Está bien, usarlo»: no se tratan como relleno
     cuentas = cuentas.copy()
+    # Fase 2: si a una operación le falta la deuda, la del cliente queda vacía (una suma parcial sería menor a la real)
+    sumar_deuda = (lambda s: s.sum(skipna=False)) if "REVISION" in cuentas else "sum"
+    if "REVISION" not in cuentas:
+        cuentas["REVISION"] = None
     cuentas["VALIDA"] = cuentas.EXCLUIDA.isna()
     validas = cuentas[cuentas.VALIDA]
     todos = set(cuentas.CLAVE)
     solo_excluidas = todos - set(validas.CLAVE)
-    mixtos = set(cuentas[~cuentas.VALIDA].CLAVE) & set(validas.CLAVE)
+    mixtos = set(cuentas[~cuentas.VALIDA & (cuentas.EXCLUIDA != FUERA_DEL_SAC)].CLAVE) & set(validas.CLAVE)
     moneda_dudosa = set(validas[validas.CAPITAL > validas.DEUDA_TOTAL + 0.01].CLAVE) if revisar_moneda else set()
+    por_verificar = validas[validas.REVISION.notna()].groupby("CLAVE").REVISION.agg(
+        lambda s: ", ".join(sorted(set(s)))).to_dict()
 
     def marca(serie):
         fuentes = set(serie.dropna())
-        return None if not fuentes else ("OPTIMO+CAPITAL" if len(fuentes) > 1 else fuentes.pop())
+        return None if not fuentes else "+".join(sorted(fuentes, reverse=True))
 
     cli = validas.groupby("CLAVE").agg(
-        DOCUMENTO=("DOCUMENTO", "first"), NOMBRE=("NOMBRE", "first"), DEUDA_TOTAL=("DEUDA_TOTAL", "sum"),
+        DOCUMENTO=("DOCUMENTO", "first"), NOMBRE=("NOMBRE", "first"), DEUDA_TOTAL=("DEUDA_TOTAL", sumar_deuda),
         CAPITAL=("CAPITAL", "sum"), IMPORTE=("IMPORTE", lambda s: s.sum(min_count=1)),
         MARCA=("IMPORTE_FUENTE", marca), OPERACIONES=("OPERACION", "nunique"),
         SUBTIPOS=("SUBTIPO", lambda s: ", ".join(sorted(set(str(x) for x in s.dropna()))))).reset_index()
@@ -673,10 +923,13 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
         k, e = r.CLAVE, r.EMAIL
         motivo = None
         if k in solo_excluidas:
-            motivo = "TIPO DE CARTERA: " + info_todos.loc[k, "EXCLUIDAS"]
+            excluidas = info_todos.loc[k, "EXCLUIDAS"]
+            motivo = excluidas if excluidas == FUERA_DEL_SAC else "TIPO DE CARTERA: " + excluidas
         else:
             c = cli_idx.loc[k]
             if c.CONDICION in quitar_cond:
+                motivo = f"CONDICIÓN {c.CONDICION}"
+            elif quitar_pago and str(c.CONDICION or "").strip().upper().startswith("PAGO"):
                 motivo = f"CONDICIÓN {c.CONDICION}"
             elif c.ESTADO_PDP in quitar_pdp:
                 motivo = f"PDP {c.ESTADO_PDP}"
@@ -688,6 +941,10 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
                 motivo = "DEVOLUCIÓN: " + supresion[e]
             elif not PATRON_EMAIL.match(e):
                 motivo = "SINTAXIS INVÁLIDA"
+            elif e not in validos and relleno(e):
+                motivo = "CORREO DE RELLENO: " + relleno(e)
+            elif k in por_verificar:
+                motivo = "REVISAR CUENTA: " + por_verificar[k]
             elif k in moneda_dudosa:
                 motivo = "REVISAR MONEDA: capital mayor que deuda total"
         if motivo:
@@ -721,7 +978,7 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     # mal escrito conocido. Se excluyen los de clientes que salen por otra regla (condición, tipo de cartera…).
     con_arreglo = quitados.EMAIL.map(lambda e: bool(sugerencia(e))).astype(bool)
     marca = (quitados.MOTIVO.str.contains("INVALIDO|SINTAXIS", regex=True).astype(bool) | con_arreglo) \
-        & ~quitados.MOTIVO.str.startswith("DESCARTADO").astype(bool)
+        & ~quitados.MOTIVO.str.startswith(("DESCARTADO", "CORREO DE RELLENO", "REVISAR CUENTA")).astype(bool)
     malos = quitados.loc[marca].copy()
     # También los que entran a la base con un error que tiene arreglo (gmail.comp, tildes): mejor corregirlos
     en_base = ok.loc[ok.EMAIL.map(lambda e: bool(sugerencia(e))).astype(bool)].drop_duplicates(["CLAVE", "EMAIL"])
@@ -729,6 +986,11 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
     malos = pd.concat([malos[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO"]], en_base], ignore_index=True)
     malos["SUGERENCIA"] = malos.EMAIL.map(sugerencia)
     invalidos = malos.drop_duplicates("EMAIL")[["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"]]
+    # Un mismo correo en 3 o más clientes: no se quita (puede ser una familia o empresa), se lista para revisar
+    veces = ok.groupby("EMAIL").CLAVE.nunique()
+    compartidos = ok[ok.EMAIL.isin(set(veces[veces >= 3].index))].copy()
+    compartidos["CLIENTES"] = compartidos.EMAIL.map(veces)
+    compartidos = compartidos.sort_values(["CLIENTES", "EMAIL", "DOCUMENTO"], ascending=[False, True, True])
     resumen = {
         "cuentas": int(len(cuentas)), "clientes": int(len(todos)),
         "cuentas_excluidas_tipo": int((~cuentas.VALIDA).sum()), "clientes_solo_excluidas": len(solo_excluidas),
@@ -742,16 +1004,16 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
         "por_marca": {str(k): int(v) for k, v in clientes_fin.MARCA.value_counts().items()},
         "por_fuente": {str(k): int(v) for k, v in ok.FUENTE.value_counts().items()},
         "quitados_por_motivo": {str(k): int(v) for k, v in quitados.MOTIVO.str.replace(
-            r"^(DEVOLUCIÓN|TIPO DE CARTERA): .*$", r"\1", regex=True).value_counts().items()},
+            r"^(DEVOLUCIÓN|TIPO DE CARTERA|CORREO DE RELLENO): .*$", r"\1", regex=True).value_counts().items()},
         "revisar": int(len(revisar)), "sospechosos": int(len(sospechosos)),
         "correos_otras_carteras": otras_carteras, "corregidos": int(ok.CORREGIDO_DE.notna().sum()),
-        "invalidos": int(len(invalidos)),
+        "invalidos": int(len(invalidos)), "compartidos": int(compartidos.EMAIL.nunique()),
     }
-    moneda = cuentas[cuentas.CLAVE.isin(moneda_dudosa)] if moneda_dudosa else cuentas.iloc[0:0]
+    moneda = cuentas[cuentas.CLAVE.isin(moneda_dudosa | set(por_verificar))]
     condiciones = cli.fillna({"CONDICION": "(sin dato en el score)", "ESTADO_PDP": "(sin dato)"}).groupby(
         ["CONDICION", "ESTADO_PDP"]).size().reset_index(name="CLIENTES")
     return {"base": ok, "operaciones": operaciones, "quitados": quitados, "revisar": revisar, "invalidos": invalidos,
-            "sospechosos": sospechosos, "moneda": moneda, "condiciones": condiciones, "resumen": resumen,
+            "sospechosos": sospechosos, "moneda": moneda, "compartidos": compartidos, "condiciones": condiciones, "resumen": resumen,
             "con_capital": validas[(validas.IMPORTE_FUENTE == "CAPITAL") & validas.CLAVE.isin(set(ok.CLAVE))]}
 
 
@@ -769,7 +1031,20 @@ def leer_cuentas(conn, cartera: CarteraCorreos) -> pd.DataFrame:
     df = pd.DataFrame(resultado.fetchall(), columns=list(resultado.keys()))
     if df.empty:
         raise CorreosInvalido(f"La asignación de la {cartera.idcartera} está vacía.")
-    return cartera.normalizar(df)
+    if not cartera.usa_sac:
+        return cartera.normalizar(df)
+    r = conn.execute(text(SQL_SAC))
+    return cartera.normalizar(df, preparar_sac(pd.DataFrame(r.fetchall(), columns=list(r.keys()))))
+
+
+def aviso_sac(fecha: Any, vigente: bool, hoy: Optional[date] = None) -> str:
+    """Fecha del SAC usado; en las vigentes avisa si es anterior al último día hábil (lunes a sábado)."""
+    if fecha is None or pd.isna(fecha):
+        return "Ninguna operación cruza con el SAC: la deuda total sale vacía."
+    hoy = hoy or date.today()
+    ayer = hoy - timedelta(days=2 if hoy.weekday() == 0 else 1)
+    viejo = vigente and fecha.date() < ayer
+    return f"SAC del {fecha:%d/%m/%Y}." + (" Está desactualizado: puede incluir clientes que ya pagaron." if viejo else "")
 
 
 SQL_ESTADO = """
@@ -845,6 +1120,11 @@ def leer_descartados(conn) -> set:
         "SELECT EmailOriginal FROM correo.Correccion WHERE Activo = 1 AND Tipo = 'DESCARTAR'")).fetchall()}
 
 
+def leer_validos(conn) -> set:
+    return {str(o) for (o,) in conn.execute(text(
+        "SELECT EmailOriginal FROM correo.Correccion WHERE Activo = 1 AND Tipo = 'VALIDO'")).fetchall()}
+
+
 def leer_correos_archivos(conn, id_entidad: int) -> pd.DataFrame:
     filas = conn.execute(text("""
         SELECT c.Clave AS CLAVE, c.Email AS EMAIL, ISNULL(k.Fuente, 'ARCHIVO') AS FUENTE
@@ -884,10 +1164,11 @@ def correos_bases_internas(documentos: Iterable[str], engine=None) -> pd.DataFra
 def generar(conn, idcartera: int, opciones: Opciones, bi_engine=None) -> Dict[str, Any]:
     cartera = CARTERAS.get(int(idcartera))
     if not cartera:
-        raise CorreosInvalido("Por ahora la base de correos está disponible para MiBanco (112) e Interbank (117).")
+        raise CorreosInvalido("La base de correos está disponible para: "
+                              + ", ".join(f"{c.nombre} ({c.idcartera})" for c in CARTERAS.values()) + ".")
     id_entidad = entidad_de_cartera(conn, cartera.idcartera)
     cuentas = leer_cuentas(conn, cartera)
-    avisos = []
+    avisos = [aviso_sac(cuentas.attrs.get("fecha_sac"), cartera.quitar_pago)] if cartera.usa_sac else []
     otras = [pd.DataFrame(columns=["CLAVE", "EMAIL", "FUENTE"])]
     if opciones.usar_archivos:
         otras.append(leer_correos_archivos(conn, id_entidad))
@@ -902,7 +1183,8 @@ def generar(conn, idcartera: int, opciones: Opciones, bi_engine=None) -> Dict[st
                       leer_supresion(conn, id_entidad, opciones.quitar_temporales),
                       leer_lista_negra(conn, id_entidad, cartera.idcartera), opciones,
                       revisar_moneda=cartera.revisar_moneda, correcciones=leer_correcciones(conn),
-                      descartados=leer_descartados(conn))
+                      descartados=leer_descartados(conn), validos=leer_validos(conn),
+                      quitar_pago=cartera.quitar_pago)
     resultado["resumen"]["avisos"] = avisos
     resultado["resumen"]["idcartera"] = cartera.idcartera
     resultado["cartera"] = cartera

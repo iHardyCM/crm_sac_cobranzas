@@ -226,13 +226,17 @@ def test_archivos_interbank_con_variables_de_teleprom():
     r.update(cartera=cs.CARTERAS[117], opciones=cs.Opciones())
     r["resumen"]["avisos"] = ["Bases internas no disponibles"]
     archivos = ce.bases(r)
-    (nombre, contenido), = archivos.items()
+    contenido = next(v for k, v in archivos.items() if k.endswith("_CLIENTE.xlsx"))
+    op = pd.read_excel(io.BytesIO(next(v for k, v in archivos.items() if k.endswith("_OPERACION.xlsx"))), dtype=str)
+    op = op[op.Correo == "j@x.com"].set_index("Dato4")                       # una fila por cuenta, con sus montos
+    assert op.loc["0001", ["Dato2", "Dato5", "Dato6"]].tolist() == ["OPTIMO", "1,000.00", "560.00"]
+    assert op.loc["0002", ["Dato2", "Dato5", "Dato6"]].tolist() == ["CAPITAL", "500.00", "400.00"]
     base = pd.read_excel(io.BytesIO(contenido), dtype=str)
     assert list(base.columns) == ["Correo", "Nombre", "Dato1", "Dato2", "Dato3", "Dato4", "Dato5", "Dato6"]
     assert base.iloc[0].to_dict()["Dato5"] == "1,500.00" and base.iloc[0].to_dict()["Dato6"] == "960.00"
     assert base.iloc[0].Dato2 == "OPTIMO+CAPITAL" and base.iloc[0].Dato1 == "10001351"
     todos = ce.archivos(r)
-    assert set(todos) == {"base", "control"} and todos["control"][0].startswith("CONTROL_CORREOS_")
+    assert set(todos) == {"base", "operacion", "control"} and todos["control"][0].startswith("CONTROL_CORREOS_")
     hojas = pd.ExcelFile(io.BytesIO(todos["control"][1])).sheet_names
     assert hojas[:3] == ["RESUMEN", "QUITADOS", "REVISAR"]
     assert {"IMPORTE_CON_CAPITAL", "INVALIDOS", "CORREGIDOS"} <= set(hojas)
@@ -314,18 +318,18 @@ def test_guardar_correos_de_search_para_todos_los_bancos():
 
 def test_correccion_reemplaza_al_original_y_lista_de_invalidos():
     cuentas = cs.cuentas_interbank(_ibk().iloc[:2])
-    otras = _otras(("10001351", "juan@gmial.com", "SEARCH"), ("10001351", "malo@x", "SEARCH"),
+    otras = _otras(("10001351", "juanperez@gmial.com", "SEARCH"), ("10001351", "malo@x", "SEARCH"),
                    ("10001351", "rebote@x.com", "SEARCH"))
-    supresion = {"juan@gmial.com": "INVALIDO", "rebote@x.com": "INVALIDO"}
+    supresion = {"juanperez@gmial.com": "INVALIDO", "rebote@x.com": "INVALIDO"}
     r = cs.armar(cuentas, {}, otras, supresion, (set(), set()), cs.Opciones())
     inv = r["invalidos"].set_index("EMAIL")
-    assert inv.loc["juan@gmial.com", "SUGERENCIA"] == "juan@gmail.com"
-    assert set(inv.index) == {"juan@gmial.com", "malo@x", "rebote@x.com"}
+    assert inv.loc["juanperez@gmial.com", "SUGERENCIA"] == "juanperez@gmail.com"
+    assert set(inv.index) == {"juanperez@gmial.com", "malo@x", "rebote@x.com"}
     # Corregido: el correcto entra, con su original anotado; ya no aparece como inválido
     r = cs.armar(cuentas, {}, otras, supresion, (set(), set()), cs.Opciones(),
-                 correcciones={"juan@gmial.com": "juan@gmail.com", "rebote@x.com": "j@x.com"})
+                 correcciones={"juanperez@gmial.com": "juanperez@gmail.com", "rebote@x.com": "j@x.com"})
     base = r["base"].set_index("EMAIL")
-    assert base.loc["juan@gmail.com", "CORREGIDO_DE"] == "juan@gmial.com"
+    assert base.loc["juanperez@gmail.com", "CORREGIDO_DE"] == "juanperez@gmial.com"
     assert base.loc["j@x.com", "CORREGIDO_DE"] == "rebote@x.com" and "ASIGNACION" in base.loc["j@x.com", "FUENTE"]
     assert set(r["invalidos"].EMAIL) == {"malo@x"} and r["resumen"]["corregidos"] == 2
 
@@ -347,3 +351,160 @@ def test_sugerencias():
     assert cs.sugerencia("olgaccahuanacutipá@gmail.cm") == "olgaccahuanacutipa@gmail.com"
     assert cs.sugerencia("espinozapablo009@gmail.comp") == "espinozapablo009@gmail.com"
     assert cs.sugerencia("..@hotmail.com") == "" and cs.sugerencia("azarate@prolimpsac.com") == ""
+
+
+# ---------------------------------------------------------------- fase 2 (24/12/2026): relleno, SIP y propias
+@pytest.mark.parametrize("email", ["-@iclaro.com.pe", "0@iclaro.com.pe", "a@gmail.com", "a@hotmail.com", "aaa@gmail.com",
+    "aaaaaaaaaa@hotmail.com", "01@hotmail.com", "00090145@sincorreo.com", "not@ny.com", "notengo@gmail.com",
+    "notengofgt@gmail.com", "notenien@gmail.com", "notien@gmsil.com", "notiene@claro.com", "no_tiene@gmail.com", "ana@gmail.com"])
+def test_correos_de_relleno(email):
+    assert cs.relleno(email)
+
+
+@pytest.mark.parametrize("email", ["ana@hotmail.com", "noticias@gmail.com", "noelia@hotmail.com", "norma.t@gmail.com",
+    "notario@estudio.pe", "aajyrf@gmail.com", "nora@empresa.pe", "45678912@gmail.com", "jc@empresa.pe", "j@empresa.pe", "nathaly@yahoo.com"])
+def test_correos_reales_no_son_relleno(email):
+    assert cs.relleno(email) is None
+
+
+def test_relleno_sale_no_va_a_invalidos_y_se_puede_validar():
+    cuentas = cs.cuentas_interbank(_ibk().iloc[:2])
+    otras = _otras(("10001351", "notien@gmsil.com", "SEARCH"), ("10001351", "ana@gmail.com", "SEARCH"))
+    r = cs.armar(cuentas, {}, otras, {}, (set(), set()), cs.Opciones())
+    assert r["resumen"]["quitados_por_motivo"] == {"CORREO DE RELLENO": 2} and r["invalidos"].empty
+    r = cs.armar(cuentas, {}, otras, {}, (set(), set()), cs.Opciones(), validos={"ana@gmail.com"})
+    assert "ana@gmail.com" in set(r["base"].EMAIL)
+
+
+def _sip():
+    return pd.DataFrame({"DNI": ["1234567", "1234567", "20000002", "30000003", "30000003"],
+        "NUM_CUENTA_ORI": ["A1", "A2", "B1", "C1", "C1"], "NOMBRE_COMPLETO": ["ANA  LUNA"] * 2 + ["B", "C", "C"],
+        "SLD_TOTAL_ASIG": [1000.0, 500.0, 300.0, 100.0, 120.0], "SLD_CAPITAL_ASIG": [800.0, 400.0, 200.0, 90.0, 95.0],
+        "LTD_PLUS": [None, 0.0, None, None, None], "LTD_ESPECIAL_FERIA": ["350.50", None, "", None, None],
+        "LTD": [400.0, 200.0, None, 50.0, 50.0], "TIPO_CARTERA": ["X"] * 5, "DIRECCION_CORRESPONDENCIA": ["d"] * 5,
+        "EMAIL": ["Luna@x.com", "luna@x.com", "b@x.com".replace("b@", "beto@"), "carla@x.com", "carla@x.com"]})
+
+
+def test_sip_campania_y_cuenta_repetida():
+    c = cs.cuentas_sip(_sip())
+    assert list(c.IMPORTE[:3]) == [350.5, 200, 200] and list(c.IMPORTE_FUENTE[:3]) == ["LTD_ESPECIAL_FERIA", "LTD", "CAPITAL"]
+    r = cs.armar(c, {}, _otras(), {}, (set(), set()), cs.Opciones())
+    luna = r["base"].set_index("EMAIL").loc["luna@x.com"]
+    assert (luna.DOCUMENTO, luna.DEUDA_TOTAL, luna.CAPITAL, luna.IMPORTE) == ("01234567", 1500, 1200, 550.5)
+    assert dict(zip(r["quitados"].EMAIL, r["quitados"].MOTIVO)) == {
+        "carla@x.com": "REVISAR CUENTA: cuenta repetida con montos distintos"}
+    # Fila idéntica repetida: cuenta una sola vez
+    doble = pd.concat([_sip().iloc[:1]] * 2, ignore_index=True)
+    assert len(cs.cuentas_sip(doble)) == 1
+
+
+def test_propia_interbank_dolares_salen_a_revisar():
+    df = pd.DataFrame({"NRO_DOCUMENTO": ["1", "2", "3"], "CJ": ["10", "20", "30"], "CAPITAL": [100, 100, 100],
+        "CAPITAL_MN": [100, 375, 100], "INTERES_REGULAR": [10, 1, None], "INTERES_COMPENSATORIO": [5, 1, 0],
+        "IMPORTE_CANCELACION": [40, 40, 0], "PRIMER_NOMBRE": ["ANA", "BETO", "CARLA"], "SEGUNDO_NOMBRE": [None] * 3,
+        "APELLIDO_PATERNO": ["SOL"] * 3, "APELLIDO_MATERNO": ["PAZ"] * 3, "MONEDA": ["PEN", "USD", "PEN"]})
+    c = cs.cuentas_ibk_propia(df)
+    assert list(c.DEUDA_TOTAL) == [115, 102, 100] and c.NOMBRE[0] == "ANA SOL PAZ"
+    r = cs.armar(c, {}, _otras(("1", "anasol@x.com", "SEARCH"), ("2", "beto@x.com", "SEARCH"), ("3", "carla@x.com", "SEARCH")),
+                 {}, (set(), set()), cs.Opciones())
+    base = r["base"].set_index("EMAIL")
+    assert list(base.index) == ["anasol@x.com", "carla@x.com"]
+    assert base.loc["carla@x.com", "IMPORTE"] == 100 and base.loc["carla@x.com", "MARCA"] == "CAPITAL"
+    assert list(r["moneda"].DOCUMENTO) == ["00000002"]
+
+
+def test_propia_sip_mitad_del_capital_archivos_y_compartidos():
+    df = pd.DataFrame({"DOCUMENTO": ["1", "2", "3"], "NUM_CUENTA_ORIGEN": [4040719008117664.0, 2.0, 3.0],
+        "TITULAR": ["A", "B", "C"], "DEUDA_TOTAL": [300.0, 20.0, 30.0], "CAPITAL": [100.25, 10.0, 10.0], "MONEDA": ["SOLES"] * 3})
+    c = cs.cuentas_sip_propia(df)
+    assert c.IMPORTE[0] == 50.13 and c.OPERACION[0] == "4040719008117664"
+    r = cs.armar(c, {}, _otras(*((k, "familia@x.com", "SEARCH") for k in "123")), {}, (set(), set()), cs.Opciones())
+    assert r["resumen"]["compartidos"] == 1 and len(r["base"]) == 3
+    r.update(cartera=cs.CARTERAS[148], opciones=cs.Opciones())
+    r["resumen"]["avisos"] = []
+    a = ce.archivos(r)
+    assert set(a) == {"base", "operacion", "control"}
+    base = pd.read_excel(io.BytesIO(a["base"][1]), dtype=str)
+    assert list(base.columns) == ["DOCUMENTO", "EMAIL", "NOMBRE", "DEUDA_TOTAL", "CAPITAL", "IMPORTE_CANCELACION",
+                                  "ORIGEN_IMPORTE", "FUENTE"] and base.ORIGEN_IMPORTE[0] == "50% CAPITAL"
+    op = pd.read_excel(io.BytesIO(a["operacion"][1]), dtype=str)
+    assert op.OPERACION[0] == "4040719008117664" and op.IMPORTE_CANCELACION[0] == "50.13"
+    assert {"REVISAR_CUENTAS", "COMPARTIDOS"} <= set(pd.ExcelFile(io.BytesIO(a["control"][1])).sheet_names)
+
+
+def test_carteras_disponibles():
+    assert set(cs.CARTERAS) == {112, 117, 124, 126, 128, 132, 133, 137, 144, 148}
+
+
+# ---------------------------------------------------------------- Compartamos (24/12/2026)
+def _sac():
+    return cs.preparar_sac(pd.DataFrame({
+        "OPERACION": ["00000000000000000101", "00000000000000000102", "00000000000000000102", "00000000000000000301"],
+        "CAPITAL": [900.0, 50.0, 7.0, 10.0], "DEUDA": [1000.0, 60.0, 8.0, 500.0],
+        "SEGMENTO": [None, "X", "INCENTIVO DOBLE", None], "FECHA": pd.to_datetime(["2026-12-23"] * 4)}))
+
+
+def test_compartamos_vigente_montos_del_sac():
+    df = pd.DataFrame({"NumDoc": ["1", "1", "2", "3"], "Operacion": ["101", "102", "201", "301"],
+                       "Nomcliente": ["ANA", "ANA", "BETO", "CARLA"], "Saldo Total x Cliente": [9999.0] * 4})
+    c = cs.CARTERAS[126].normalizar(df, _sac())
+    otras = _otras(("1", "anasol@x.com", "SEARCH"), ("2", "beto@x.com", "SEARCH"), ("3", "carla@x.com", "SEARCH"))
+    r = cs.armar(c, {"3": {"CONDICION": "PAGO DICIEMBRE"}}, otras, {}, (set(), set()), cs.Opciones(), quitar_pago=True)
+    f = r["base"].iloc[0]
+    assert len(r["base"]) == 1 and (f.DEUDA_TOTAL, f.CAPITAL, f.IMPORTE, f.MARCA) == (1060, 950, 950, "SALDO CAPITAL")
+    assert list(r["operaciones"].DEUDA_TOTAL) == [1000, 60]
+    assert dict(zip(r["quitados"].EMAIL, r["quitados"].MOTIVO)) == {
+        "beto@x.com": "NO ESTÁ EN EL SAC", "carla@x.com": "CONDICIÓN PAGO DICIEMBRE"}
+    with pytest.raises(cs.CorreosInvalido, match="SAC"):
+        cs.CARTERAS[126].normalizar(df, _sac().iloc[0:0])
+
+
+def test_compartamos_ccm_y_grupal_columnas():
+    ccm = pd.DataFrame({"DNI": ["1"], "Operacion": ["101"], "Nombre Cliente": ["ANA  LUZ"]})
+    gru = pd.DataFrame({"NumDocumento": ["1"], "Operacion": ["101"], "NomCliente": ["ANA"]})
+    assert cs.CARTERAS[128].normalizar(ccm, _sac()).NOMBRE[0] == "ANA LUZ"
+    assert cs.CARTERAS[133].normalizar(gru, _sac()).DEUDA_TOTAL[0] == 1000
+
+
+def test_compartamos_castigo_campania_y_deuda_vacia():
+    df = pd.DataFrame({"NumDoc": ["1", "2", "2"], "Operacion": [101.0, 102.0, 999.0], "NomCliente": ["A", "B", "B"],
+                       "SdoCap": [1000.0, 100.0, 200.0], "SdoCapSoles": [1000.0, 100.0, 200.0], "Porcent_Camp": [0.7, None, 0.5]})
+    c = cs.CARTERAS[124].normalizar(df, _sac())
+    assert list(c.IMPORTE) == [300, 100, 100] and list(c.IMPORTE_FUENTE) == ["CAMPAÑA", "CAPITAL", "CAMPAÑA"]
+    r = cs.armar(c, {}, _otras(("1", "anasol@x.com", "S"), ("2", "beto@x.com", "S")), {}, (set(), set()), cs.Opciones())
+    base = r["base"].set_index("EMAIL")
+    assert base.loc["anasol@x.com", "DEUDA_TOTAL"] == 1000 and pd.isna(base.loc["beto@x.com", "DEUDA_TOTAL"])
+    r.update(cartera=cs.CARTERAS[124], opciones=cs.Opciones())
+    r["resumen"]["avisos"] = ["SAC del 23/12/2026."]
+    assert set(ce.archivos(r)) == {"base", "operacion", "control"}
+
+
+def test_aviso_sac_desactualizado():
+    from datetime import date
+    f = pd.Timestamp("2026-12-19")                                            # sábado
+    assert "desactualizado" not in cs.aviso_sac(f, True, date(2026, 12, 21))   # lunes
+    assert "desactualizado" in cs.aviso_sac(f, True, date(2026, 12, 23))
+    assert "desactualizado" not in cs.aviso_sac(f, False, date(2026, 12, 23)) and "vacía" in cs.aviso_sac(pd.NaT, False)
+
+
+def test_generar_compartamos_lee_asignacion_y_sac(monkeypatch):
+    class R(_Res):
+        def __init__(self, df): self.df = df
+        def fetchall(self): return [tuple(x) for x in self.df.itertuples(index=False)]
+        def keys(self): return list(self.df.columns)
+    class C(_Conn):
+        def execute(self, sql, params=None):
+            q = " ".join(str(sql).split())
+            if "EntidadCartera" in q or "COL_LENGTH" in q or "OBJECT_ID" in q:
+                return _Res(escalar=1)
+            if "SAC_CAR_BIZNESCOB" in q:
+                return R(pd.DataFrame({"OPERACION": ["00101"], "CAPITAL": [900.0], "DEUDA": [1000.0], "SEGMENTO": [None],
+                                       "FECHA": [pd.Timestamp("2026-12-23")]}))
+            if "compartamos_individual" in q:
+                return R(pd.DataFrame({"NumDoc": ["1"], "Operacion": ["101"], "Nomcliente": ["ANA"]}))
+            return _Res()
+    monkeypatch.setattr(cs, "leer_estado", lambda *a: {})
+    monkeypatch.setattr(cs, "leer_correos_archivos", lambda *a: _otras(("1", "anasol@x.com", "SEARCH")))
+    r = cs.generar(C(), 126, cs.Opciones(usar_bases_internas=False))
+    assert list(r["base"].DEUDA_TOTAL) == [1000] and r["resumen"]["avisos"][0].startswith("SAC del 23/12/2026")
+    assert len(ce.archivos(r)) == 3
