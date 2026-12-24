@@ -828,6 +828,7 @@ class Opciones:
     quitar_temporales: bool = True
     usar_bases_internas: bool = True
     usar_archivos: bool = True
+    omitir_invalidos: bool = False      # no revisar: también quedan fuera los que entrarían mal escritos
 
     @classmethod
     def desde_dict(cls, d: Optional[Dict[str, Any]]) -> "Opciones":
@@ -837,7 +838,7 @@ class Opciones:
             o.quitar_condiciones = [str(x).strip().upper() for x in d.get("quitar_condiciones") or []]
         if "quitar_pdp" in d:
             o.quitar_pdp = [str(x).strip().upper() for x in d.get("quitar_pdp") or []]
-        for k in ("quitar_temporales", "usar_bases_internas", "usar_archivos"):
+        for k in ("quitar_temporales", "usar_bases_internas", "usar_archivos", "omitir_invalidos"):
             if k in d:
                 setattr(o, k, bool(d[k]))
         return o
@@ -947,6 +948,8 @@ def armar(cuentas: pd.DataFrame, estado: Dict[str, Dict[str, Any]], correos: pd.
                 motivo = "REVISAR CUENTA: " + por_verificar[k]
             elif k in moneda_dudosa:
                 motivo = "REVISAR MONEDA: capital mayor que deuda total"
+            elif opciones.omitir_invalidos and sugerencia(e):
+                motivo = "MAL ESCRITO: se dejó fuera sin corregir"
         if motivo:
             quitados.append({"DOCUMENTO": info_todos.loc[k, "DOCUMENTO"], "EMAIL": e, "NOMBRE": info_todos.loc[k, "NOMBRE"],
                              "FUENTE": r.FUENTE, "MOTIVO": motivo})

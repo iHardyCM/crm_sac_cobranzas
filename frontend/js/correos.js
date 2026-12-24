@@ -130,7 +130,8 @@ function coOpciones() {
         quitar_pdp: coMarcados("chkPdp"),
         quitar_temporales: co("chkTemporales").checked,
         usar_bases_internas: co("chkBI").checked,
-        usar_archivos: co("chkArchivos").checked
+        usar_archivos: co("chkArchivos").checked,
+        omitir_invalidos: co("chkOmitirInvalidos").checked
     };
 }
 
@@ -165,58 +166,117 @@ function coPintarDescargas() {
         `<button type="button" class="${a.tipo === "control" ? "co-secundario" : ""}" data-descargar="${coEsc(a.tipo)}" title="${coEsc(a.nombre)}">${coEsc(ARCHIVO_TEXTO[a.tipo] || a.tipo)}</button>`).join("");
 }
 
-const ACCION_TEXTO = { "": "Pendiente", CORREGIR: "Corregir", VALIDO: "Está bien, usarlo", DESCARTAR: "Descartar" };
+const ACCION_TEXTO = { CORREGIR: "Corregir", VALIDO: "Usar", DESCARTAR: "Descartar" };
+const ACCION_AYUDA = { CORREGIR: "Reemplazarlo por el correo correcto", VALIDO: "Está bien, usarlo aunque Teleprom lo marcó inválido", DESCARTAR: "No se puede corregir: no vuelve a aparecer" };
 
-function coPintarInvalidos(invalidos, total) {
+function coPintarInvalidos(invalidos, total, conSugerencia = 0) {
     co("bloqueInvalidos").hidden = !invalidos.length;
-    coEstadoLocal("estadoInvalidos", total > invalidos.length ? `Se muestran ${coNum(invalidos.length)} de ${coNum(total)}; el resto está en la hoja INVALIDOS del control.` : "");
+    coEstadoLocal("estadoInvalidos", total > invalidos.length ? `La tabla muestra ${coNum(invalidos.length)} de ${coNum(total)}; los botones de arriba resuelven todos.` : "");
+    const textos = {
+        SUGERENCIAS_Y_DESCARTAR: `Corregir ${coNum(conSugerencia)} con sugerencia y descartar ${coNum(total - conSugerencia)}`,
+        SUGERENCIAS: `Solo corregir los ${coNum(conSugerencia)} con sugerencia`, DESCARTAR: `Descartar todos (${coNum(total)})`
+    };
+    co("bloqueInvalidos").querySelectorAll("[data-todos]").forEach(b => {
+        b.textContent = textos[b.dataset.todos];
+        b.hidden = !conSugerencia && b.dataset.todos !== "DESCARTAR";
+    });
     co("invalidos").innerHTML = invalidos.map(f => {
         const sintaxis = /SINTAXIS/.test(f.MOTIVO || "");
         const accion = f.SUGERENCIA ? "CORREGIR" : "";
-        // «Usarlo» no tiene sentido si el correo está mal escrito: se corrige o se descarta
-        const opciones = Object.entries(ACCION_TEXTO).filter(([v]) => !(v === "VALIDO" && sintaxis))
-            .map(([v, t]) => `<option value="${v}"${v === accion ? " selected" : ""}>${t}</option>`).join("");
+        // «Usar» no tiene sentido si el correo está mal escrito: se corrige o se descarta
+        const botones = Object.entries(ACCION_TEXTO).filter(([v]) => !(v === "VALIDO" && sintaxis))
+            .map(([v, t]) => `<button type="button" data-accion="${v}" title="${coEsc(ACCION_AYUDA[v])}" aria-pressed="${v === accion}">${t}</button>`).join("");
         const devuelto = /DEVOLUCI[ÓO]N: INVALIDO/.test(f.MOTIVO || "");
-        return `<tr class="accion-${accion}" data-sugerencia="${f.SUGERENCIA ? "1" : ""}" data-sintaxis="${sintaxis ? "1" : ""}" data-devuelto="${devuelto ? "1" : ""}">
+        return `<tr class="accion-${accion}" data-original="${coEsc(f.EMAIL)}" data-accion-fila="${accion}" data-sugerencia="${f.SUGERENCIA ? "1" : ""}" data-sintaxis="${sintaxis ? "1" : ""}" data-devuelto="${devuelto ? "1" : ""}">
             <td>${coEsc(f.DOCUMENTO)}<small>${coEsc(f.NOMBRE)}</small></td>
             <td>${coEsc(f.EMAIL)}<small>${coEsc(f.MOTIVO)}</small></td>
-            <td><select data-original="${coEsc(f.EMAIL)}" aria-label="Qué hacer con ${coEsc(f.EMAIL)}">${opciones}</select></td>
-            <td><input class="co-corregir${f.SUGERENCIA ? " sugerido" : ""}" value="${coEsc(f.SUGERENCIA || "")}" placeholder="correo correcto" aria-label="Correo correcto de ${coEsc(f.EMAIL)}"${accion === "CORREGIR" ? "" : " disabled"}></td></tr>`;
+            <td><div class="co-accion" role="group" aria-label="Qué hacer con ${coEsc(f.EMAIL)}">${botones}</div></td>
+            <td><input class="co-corregir${f.SUGERENCIA ? " sugerido" : ""}" value="${coEsc(f.SUGERENCIA || "")}" placeholder="correo correcto" aria-label="Correo correcto de ${coEsc(f.EMAIL)}"></td></tr>`;
     }).join("");
 }
 
+// tocada: la decisión es del usuario (no la sugerencia automática) y manda sobre los botones masivos
 function coAccionFila(fila, accion) {
-    const select = fila.querySelector("select"), input = fila.querySelector("input.co-corregir");
-    if (![...select.options].some(o => o.value === accion)) return;
-    select.value = accion;
+    if (accion && !fila.querySelector(`[data-accion="${accion}"]`)) return;
+    fila.dataset.accionFila = accion;
+    fila.dataset.tocada = accion ? "1" : "";
     fila.className = `accion-${accion}`;
-    input.disabled = accion !== "CORREGIR";
+    fila.querySelectorAll("[data-accion]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.accion === accion)));
+}
+
+function coParesInvalidos(soloTocadas = false) {
+    const pares = [];
+    for (const fila of co("invalidos").querySelectorAll("tr")) {
+        const accion = fila.dataset.accionFila, corregido = fila.querySelector("input.co-corregir").value.trim();
+        if (!accion || (soloTocadas && !fila.dataset.tocada) || (accion === "CORREGIR" && !corregido)) continue;
+        pares.push({ original: fila.dataset.original, accion, corregido: accion === "CORREGIR" ? corregido : "" });
+    }
+    return pares;
 }
 
 function coEventosInvalidos() {
-    co("invalidos").addEventListener("change", e => {
-        if (e.target.tagName === "SELECT") {
-            coAccionFila(e.target.closest("tr"), e.target.value);
-            if (e.target.value === "CORREGIR") e.target.closest("tr").querySelector("input.co-corregir").focus();
-        }
+    co("invalidos").addEventListener("click", e => {
+        const accion = e.target?.dataset?.accion;
+        if (!accion) return;
+        const fila = e.target.closest("tr");
+        coAccionFila(fila, fila.dataset.accionFila === accion ? "" : accion);     // segundo clic: queda pendiente
+        if (fila.dataset.accionFila === "CORREGIR") fila.querySelector("input.co-corregir").focus();
+    });
+    co("invalidos").addEventListener("input", e => {       // escribir el correo ya elige «Corregir»
+        if (e.target.matches("input.co-corregir")) coAccionFila(e.target.closest("tr"), e.target.value.trim() ? "CORREGIR" : "");
     });
     co("bloqueInvalidos").addEventListener("click", e => {
-        const masivo = e.target?.dataset?.masivo;
-        if (!masivo) return;
+        if (e.target?.dataset?.todos) { coResolverTodos(e.target.dataset.todos); return; }
+        if (e.target?.dataset?.masivo !== "VALIDO") return;
+        // Teleprom los devolvió como inválidos pero el correo está bien escrito (suelen estar mal tipificados)
         co("invalidos").querySelectorAll("tr").forEach(fila => {
-            if (fila.querySelector("select").value !== "") return;
-            if (masivo === "CORREGIR" && fila.dataset.sugerencia) coAccionFila(fila, "CORREGIR");
-            if (masivo === "DESCARTAR" && fila.dataset.sintaxis && !fila.dataset.sugerencia) coAccionFila(fila, "DESCARTAR");
-            // Teleprom los devolvió como inválidos pero el correo está bien escrito (suelen estar mal tipificados)
-            if (masivo === "VALIDO" && !fila.dataset.sintaxis && !fila.dataset.sugerencia && fila.dataset.devuelto) coAccionFila(fila, "VALIDO");
+            if (!fila.dataset.accionFila && !fila.dataset.sintaxis && !fila.dataset.sugerencia && fila.dataset.devuelto) coAccionFila(fila, "VALIDO");
         });
     });
+    co("btnDeshacerMasivo").addEventListener("click", coDeshacerMasivo);
+}
+
+async function coResolverTodos(accion) {
+    const token = coEstado.token, botones = co("bloqueInvalidos").querySelectorAll("button");
+    botones.forEach(b => { b.disabled = true; });
+    coEstadoLocal("estadoInvalidos", "Guardando…", "proceso");
+    try {
+        const r = await coPedir(`${CORREOS_API}/correcciones/masivo`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token, accion, marcados: coParesInvalidos(true) })
+        });
+        coEstado.tokenMasivo = token;
+        await coGenerar();
+        co("masivoHecho").querySelector("span").textContent = `${coNum(r.guardadas)} correos resueltos${r.errores?.length ? ` y ${coNum(r.errores.length)} con error` : ""}.`;
+        co("masivoHecho").hidden = false;
+    } catch (error) {
+        coEstadoLocal("estadoInvalidos", error.message, "error");
+    } finally {
+        botones.forEach(b => { b.disabled = false; });
+    }
+}
+
+async function coDeshacerMasivo() {
+    const boton = co("btnDeshacerMasivo");
+    boton.disabled = true;
+    try {
+        const r = await coPedir(`${CORREOS_API}/correcciones/masivo/deshacer`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: coEstado.tokenMasivo })
+        });
+        coMensaje(`${coNum(r.deshechas)} marcas quitadas. Volviendo a armar la base…`);
+        await coGenerar();
+    } catch (error) {
+        coMensaje(error.message, true);
+    } finally {
+        boton.disabled = false;
+    }
 }
 
 async function coGenerar() {
     const boton = co("btnGenerar");
     coOcupado(boton, true);
     co("resultado").hidden = true;
+    co("masivoHecho").hidden = true;
     coEstadoLocal("estadoBase", "Armando la base: asignación, bases internas y devoluciones…", "proceso");
     try {
         const datos = await coPedir(`${CORREOS_API}/generar`, {
@@ -227,9 +287,10 @@ async function coGenerar() {
         coEstado.archivos = datos.archivos || [];
         coMostrarResumen(datos.resumen);
         coPintarDescargas();
-        coPintarInvalidos(datos.invalidos || [], datos.resumen.invalidos || 0);
+        coPintarInvalidos(datos.invalidos || [], datos.resumen.invalidos || 0, datos.invalidos_con_sugerencia || 0);
         const corregidos = datos.resumen.corregidos ? ` (${coNum(datos.resumen.corregidos)} corregidos)` : "";
-        coEstadoLocal("estadoBase", `Lista: ${coNum(datos.resumen.correos_base)} correos${corregidos}.`, "ok");
+        coEstadoLocal("estadoBase", `Lista: ${coNum(datos.resumen.correos_base)} correos${corregidos}.${
+            co("chkOmitirInvalidos").checked && datos.resumen.invalidos ? ` ${coNum(datos.resumen.invalidos)} inválidos quedaron fuera sin revisar.` : ""}`, "ok");
     } catch (error) {
         coEstadoLocal("estadoBase", error.message, "error");
     } finally {
@@ -265,12 +326,7 @@ async function coGuardarPares(pares) {
 }
 
 async function coCorregirInvalidos() {
-    const pares = [];
-    for (const fila of co("invalidos").querySelectorAll("tr")) {
-        const select = fila.querySelector("select"), corregido = fila.querySelector("input.co-corregir").value.trim();
-        if (!select.value || (select.value === "CORREGIR" && !corregido)) continue;
-        pares.push({ original: select.dataset.original, accion: select.value, corregido: select.value === "CORREGIR" ? corregido : "" });
-    }
+    const pares = coParesInvalidos();
     if (!pares.length) { coEstadoLocal("estadoInvalidos", "Elige qué hacer con al menos un correo.", "error"); return; }
     const boton = co("btnCorregirInvalidos");
     coOcupado(boton, true);

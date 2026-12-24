@@ -91,7 +91,7 @@ def guardar_correcciones(conn, pares: List[Dict[str, Any]], usuario: str, origen
     está bien: se ignoran sus devoluciones «inválido» hasta hoy) o DESCARTAR (no se puede corregir: no se usa ni vuelve
     a la lista de inválidos). Guarda o reemplaza cada una y devuelve las que no se guardaron."""
     verificar_fase1c(conn)
-    guardadas, errores = 0, []
+    filas, errores = {}, []
     for p in pares:
         o, c = email_norm(p.get("original")), email_norm(p.get("corregido"))
         accion = str(p.get("accion") or "CORREGIR").strip().upper()
@@ -112,14 +112,64 @@ def guardar_correcciones(conn, pares: List[Dict[str, Any]], usuario: str, origen
         elif accion == "VALIDO" and not PATRON_EMAIL.match(o):
             errores.append({"original": o, "corregido": "", "motivo": "No se puede usar: tiene la sintaxis mal; corrígelo"})
             continue
-        conn.execute(text("""
-            MERGE correo.Correccion AS t USING (SELECT :o AS EmailOriginal) AS s ON t.EmailOriginal = s.EmailOriginal
-            WHEN MATCHED THEN UPDATE SET EmailCorregido = :c, Tipo = :t, Origen = :g, Usuario = :u, Fecha = SYSDATETIME(), Activo = 1
-            WHEN NOT MATCHED THEN INSERT (EmailOriginal, EmailCorregido, Tipo, Origen, Usuario) VALUES (:o, :c, :t, :g, :u);"""),
-            {"o": o[:320], "c": c[:320] if accion == "CORREGIR" else None, "t": accion, "g": origen[:10],
-             "u": str(usuario)[:20]})
-        guardadas += 1
-    return {"guardadas": guardadas, "errores": errores}
+        filas[o[:320]] = {"o": o[:320], "c": c[:320] if accion == "CORREGIR" else None, "t": accion, "g": origen[:10],
+                          "u": str(usuario)[:20]}
+    _escribir_correcciones(conn, list(filas.values()))
+    return {"guardadas": len(filas), "errores": errores}
+
+
+LOTE_CORRECCIONES = 300     # 3 parámetros por fila: lejos del límite de 2.100 de SQL Server
+
+
+def _escribir_correcciones(conn, filas: List[Dict[str, Any]]) -> None:
+    """Pocas: una por una. Muchas (acciones masivas, archivos): por lotes en una sola sentencia."""
+    accion_sql = """
+            WHEN MATCHED THEN UPDATE SET EmailCorregido = s.c, Tipo = s.t, Origen = :g, Usuario = :u, Fecha = SYSDATETIME(), Activo = 1
+            WHEN NOT MATCHED THEN INSERT (EmailOriginal, EmailCorregido, Tipo, Origen, Usuario) VALUES (s.o, s.c, s.t, :g, :u);"""
+    valor = "(CAST(:o{0} AS NVARCHAR(320)), CAST(:c{0} AS NVARCHAR(320)), CAST(:t{0} AS VARCHAR(10)))"
+    if len(filas) <= 20:
+        for f in filas:
+            conn.execute(text("MERGE correo.Correccion AS t USING (VALUES " + valor.format("")
+                              + ") AS s (o, c, t) ON t.EmailOriginal = s.o" + accion_sql), f)
+        return
+    for i in range(0, len(filas), LOTE_CORRECCIONES):
+        lote = filas[i:i + LOTE_CORRECCIONES]
+        params = {"g": lote[0]["g"], "u": lote[0]["u"]}
+        for n, f in enumerate(lote):
+            params.update({f"o{n}": f["o"], f"c{n}": f["c"], f"t{n}": f["t"]})
+        conn.execute(text("MERGE correo.Correccion AS t USING (VALUES " + ", ".join(valor.format(n) for n in range(len(lote)))
+                          + ") AS s (o, c, t) ON t.EmailOriginal = s.o" + accion_sql), params)
+
+
+ACCIONES_MASIVAS = ("DESCARTAR", "SUGERENCIAS", "SUGERENCIAS_Y_DESCARTAR")
+
+
+def pares_masivos(invalidos: List[List[str]], accion: str, marcados: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """invalidos: [[correo, sugerencia]] de la última base armada (todos, no solo los que se ven en pantalla).
+    marcados: lo que el usuario ya decidió fila por fila; manda sobre la acción masiva."""
+    accion = str(accion or "").strip().upper()
+    if accion not in ACCIONES_MASIVAS:
+        raise CorreosInvalido("Acción masiva no reconocida.")
+    decididos = {email_norm(m.get("original")) for m in marcados}
+    pares = list(marcados)
+    for original, sugerido in invalidos:
+        if email_norm(original) in decididos:
+            continue
+        if sugerido and accion != "DESCARTAR":
+            pares.append({"original": original, "accion": "CORREGIR", "corregido": sugerido})
+        elif accion != "SUGERENCIAS":
+            pares.append({"original": original, "accion": "DESCARTAR"})
+    return pares
+
+
+def deshacer_masivo(conn, originales: List[str]) -> int:
+    """Quita las marcas de una acción masiva (solo las que siguen siendo de origen MASIVO)."""
+    total = 0
+    for i in range(0, len(originales), 1000):
+        r = conn.execute(text("UPDATE correo.Correccion SET Activo = 0 WHERE Activo = 1 AND Origen = 'MASIVO' "
+                              "AND EmailOriginal IN :l").bindparams(_expandir("l")), {"l": originales[i:i + 1000]})
+        total += int(r.rowcount or 0)
+    return total
 
 
 def anular_correccion(conn, original: str) -> bool:

@@ -162,7 +162,7 @@ def _filas(df, columnas, limite: int):
 @router.post("/generar")
 async def generar(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
     """cuerpo: {idcartera, opciones: {quitar_condiciones, quitar_pdp, quitar_temporales, usar_bases_internas,
-    usar_archivos}}. Devuelve el resumen, los archivos para bajar (con un token) y los inválidos para corregir."""
+    usar_archivos, omitir_invalidos}}. Devuelve el resumen, los archivos para bajar (con un token) y los inválidos para corregir."""
     _exigir_perfil(usuario)
     try:
         idcartera = int(cuerpo.get("idcartera"))
@@ -179,11 +179,14 @@ async def generar(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
         for tipo, (nombre, contenido) in correos_export.archivos(r).items():
             (CARPETA / f"{token}_{tipo}.xlsx").write_bytes(contenido)
             nombres[tipo] = nombre
-        (CARPETA / f"{token}.json").write_text(json.dumps({"archivos": nombres, "usuario": usuario["dni"]}), "utf-8")
+        inv = r["invalidos"]
+        pares = [[e, s or ""] for e, s in zip(inv.EMAIL, inv.SUGERENCIA)]
+        (CARPETA / f"{token}.json").write_text(json.dumps(
+            {"archivos": nombres, "usuario": usuario["dni"], "invalidos": pares}), "utf-8")
         logger.info("Correos cartera=%s usuario=%s resumen=%s", idcartera, usuario.get("dni"), r["resumen"])
         return {"token": token, "archivos": [{"tipo": t, "nombre": n} for t, n in nombres.items()],
-                "resumen": r["resumen"],
-                "invalidos": _filas(r["invalidos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"],
+                "resumen": r["resumen"], "invalidos_con_sugerencia": sum(1 for _, s in pares if s),
+                "invalidos": [] if opciones.omitir_invalidos else _filas(r["invalidos"], ["DOCUMENTO", "EMAIL", "NOMBRE", "MOTIVO", "SUGERENCIA"],
                                     MAX_INVALIDOS_PANTALLA)}
     try:
         return await run_in_threadpool(tarea)
@@ -240,6 +243,47 @@ async def guardar_correcciones(cuerpo: Dict[str, Any] = Body(...), usuario: Dict
         raise HTTPException(status_code=400, detail="No hay correcciones para guardar.")
     return await _correr("correcciones", usuario,
                          lambda conn: gestion.guardar_correcciones(conn, pares[:5000], usuario["dni"]), escribe=True)
+
+
+def _meta_base(token: Any, usuario: Dict) -> tuple:
+    """Datos de la última base armada por el usuario (sus inválidos completos)."""
+    token = str(token or "")
+    ruta = CARPETA / f"{token}.json"
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{10,40}", token) or not ruta.exists():
+        raise HTTPException(status_code=404, detail="La base venció; vuelve a armarla.")
+    datos = json.loads(ruta.read_text("utf-8"))
+    if str(datos.get("usuario")) != str(usuario.get("dni")):
+        raise HTTPException(status_code=404, detail="La base no existe.")
+    return ruta, datos
+
+
+@router.post("/correcciones/masivo")
+async def correcciones_masivo(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
+    """cuerpo: {token, accion: DESCARTAR|SUGERENCIAS|SUGERENCIAS_Y_DESCARTAR, marcados: [{original, accion, corregido}]}.
+    Resuelve todos los inválidos de la última base, también los que no entran en pantalla."""
+    _exigir_perfil(usuario)
+    ruta, datos = _meta_base(cuerpo.get("token"), usuario)
+    marcados = cuerpo.get("marcados") or []
+    if not isinstance(marcados, list):
+        raise HTTPException(status_code=400, detail="Lista de correos no válida.")
+
+    def tarea(conn):
+        pares = gestion.pares_masivos(datos.get("invalidos") or [], cuerpo.get("accion"), marcados)
+        if not pares:
+            raise correos.CorreosInvalido("No hay correos para esa acción.")
+        return dict(gestion.guardar_correcciones(conn, pares, usuario["dni"], "MASIVO"), originales=[p["original"] for p in pares])
+    r = await _correr("correcciones masivas", usuario, tarea, escribe=True)
+    datos["masivo"] = [correos.email_norm(o) for o in r.pop("originales")]
+    ruta.write_text(json.dumps(datos), "utf-8")
+    return r
+
+
+@router.post("/correcciones/masivo/deshacer")
+async def deshacer_masivo(cuerpo: Dict[str, Any] = Body(...), usuario: Dict = Usuario):
+    _exigir_perfil(usuario)
+    _, datos = _meta_base(cuerpo.get("token"), usuario)
+    return await _correr("deshacer masivo", usuario,
+                         lambda conn: {"deshechas": gestion.deshacer_masivo(conn, datos.get("masivo") or [])}, escribe=True)
 
 
 @router.post("/correcciones/anular")

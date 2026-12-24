@@ -152,3 +152,35 @@ def test_supresion_respeta_correos_marcados_validos():
     cs.leer_supresion(conn, 2, True)
     q = next(q for q, p in conn.llamadas if "FROM correo.Devolucion" in q)
     assert "v.Tipo = 'VALIDO'" in q and "d.FechaHora" in q and "d.Categoria = 'INVALIDO'" in q
+
+
+def test_acciones_masivas_respetan_lo_marcado():
+    inv = [["a@gmial.com", "a@gmail.com"], ["..@x.com", ""], ["ok@x.com", ""]]
+    marcados = [{"original": "OK@x.com", "accion": "VALIDO"}]
+    def resumen(accion):
+        return {p["original"].lower(): p["accion"] for p in g.pares_masivos(inv, accion, marcados)}
+    assert resumen("DESCARTAR") == {"ok@x.com": "VALIDO", "a@gmial.com": "DESCARTAR", "..@x.com": "DESCARTAR"}
+    assert resumen("SUGERENCIAS") == {"ok@x.com": "VALIDO", "a@gmial.com": "CORREGIR"}
+    assert resumen("sugerencias_y_descartar") == {"ok@x.com": "VALIDO", "a@gmial.com": "CORREGIR", "..@x.com": "DESCARTAR"}
+    with pytest.raises(cs.CorreosInvalido):
+        g.pares_masivos(inv, "OTRA", [])
+
+
+def test_guardar_muchas_va_por_lotes_y_se_deshace():
+    conn = _Conn()
+    pares = [{"original": f"c{i}@x.com", "accion": "DESCARTAR"} for i in range(700)] + [{"original": "C1@x.com", "accion": "DESCARTAR"}]
+    assert g.guardar_correcciones(conn, pares, "4", "MASIVO")["guardadas"] == 700
+    lotes = [(q, p) for q, p in conn.llamadas if q.startswith("MERGE correo.Correccion")]
+    assert len(lotes) == 3 and max(len(p) for _, p in lotes) < 2000 and lotes[0][1]["g"] == "MASIVO"
+    assert g.deshacer_masivo(conn, [f"c{i}@x.com" for i in range(1500)]) == 2                # 2 lotes (rowcount 1 cada uno)
+    assert "Origen = 'MASIVO'" in conn.llamadas[-1][0]
+
+
+def test_omitir_invalidos_deja_fuera_los_mal_escritos():
+    df = pd.DataFrame({"NRO_DOC": ["1"], "COD_PRE": [1.0], "NOM_CLI": ["A"], "IMP_TOT_DEU": [100], "SAL_PRE": [90]})
+    otras = pd.DataFrame([("1", "pepe@gmail.comp", "S"), ("1", "bueno@x.com", "S")], columns=["CLAVE", "EMAIL", "FUENTE"])
+    def armar(**op):
+        return cs.armar(cs.cuentas_mibanco(df), {}, otras, {}, (set(), set()), cs.Opciones.desde_dict(op))
+    assert len(armar()["base"]) == 2
+    r = armar(omitir_invalidos=True)
+    assert list(r["base"].EMAIL) == ["bueno@x.com"] and r["quitados"].MOTIVO[0].startswith("MAL ESCRITO")

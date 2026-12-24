@@ -8,7 +8,7 @@
     <script>document.documentElement.classList.add("crm-boot");setTimeout(function(){document.documentElement.classList.remove("crm-boot")},3000);</script>
     <link rel="stylesheet" href="../css/app_layout.css?v=2e109292ea">
     <link rel="stylesheet" href="../css/apple_theme.css?v=ee60dca9e6">
-    <link rel="stylesheet" href="../css/correos.css?v=34acc82c70">
+    <link rel="stylesheet" href="../css/correos.css?v=fdeea5a723">
 </head>
 <body>
 <main class="co-page">
@@ -47,6 +47,7 @@
                 <label class="co-check"><input type="checkbox" id="chkTemporales" checked> Quitar rebotes temporales (buzón lleno, soft bounce)</label>
                 <label class="co-check"><input type="checkbox" id="chkBI" checked> Usar bases internas (227)</label>
                 <label class="co-check"><input type="checkbox" id="chkArchivos" checked> Usar correos de archivos cargados</label>
+                <label class="co-check"><input type="checkbox" id="chkOmitirInvalidos"> No revisar inválidos: dejarlos fuera de esta base</label>
             </div>
             <p class="co-ayuda">Lo que no se marca no sale de la base: queda en la hoja REVISAR del control (PDP, no tocar, cuentas judiciales).</p>
             <div class="co-acciones">
@@ -61,26 +62,22 @@
                     <div><h3>Correos por fuente</h3><ul id="fuentes" class="co-lista"></ul></div>
                 </div>
                 <div class="co-acciones" id="descargas"></div>
+                <p id="masivoHecho" class="co-estado ok" role="status" hidden><span></span> <button type="button" class="co-link" id="btnDeshacerMasivo">Deshacer</button></p>
                 <div id="bloqueInvalidos" hidden>
                     <h3>Inválidos de esta cartera</h3>
-                    <p class="co-ayuda">Elige qué hacer con cada correo y guarda; la base se vuelve a armar. Vale para todos los bancos y para las próximas bases. Los que dejes en «Pendiente» siguen fuera y vuelven a salir aquí.</p>
-                    <ul class="co-leyenda">
-                        <li><b>Corregir</b> escribe el correo bueno (si hay sugerencia ya viene puesta).</li>
-                        <li><b>Está bien, usarlo</b> Teleprom lo marcó inválido pero el correo es correcto.</li>
-                        <li><b>Descartar</b> no se puede corregir (..@hotmail.com): no vuelve a aparecer.</li>
-                    </ul>
+                    <p class="co-ayuda">Ya están fuera de la base (salvo los que dicen «EN LA BASE»): puedes descargar sin revisarlos. Lo que guardes aquí vale para todos los bancos y las próximas bases.</p>
                     <div class="co-acciones co-masivas">
-                        <span>Marcar los pendientes:</span>
-                        <button type="button" class="co-link" data-masivo="CORREGIR">Corregir los que tienen sugerencia</button>
-                        <button type="button" class="co-link" data-masivo="DESCARTAR">Descartar los de sintaxis inválida sin sugerencia</button>
-                        <button type="button" class="co-link" data-masivo="VALIDO">Usar igual los devueltos como inválidos sin sugerencia</button>
+                        <button type="button" data-todos="SUGERENCIAS_Y_DESCARTAR">Aplicar sugerencias y descartar el resto</button>
+                        <button type="button" class="co-secundario" data-todos="SUGERENCIAS">Solo aplicar sugerencias</button>
+                        <button type="button" class="co-secundario" data-todos="DESCARTAR">Descartar todos</button>
                     </div>
+                    <p class="co-ayuda">Estos botones guardan al instante y respetan lo que ya marcaste en la tabla. También puedes ir uno por uno: <button type="button" class="co-link" data-masivo="VALIDO">marcar «Usar» en los devueltos que están bien escritos</button></p>
                     <div class="co-tabla co-tabla-alta"><table class="co-tabla-inv">
                         <thead><tr><th>Cliente</th><th>Correo</th><th>Qué hacer</th><th>Correo correcto</th></tr></thead>
                         <tbody id="invalidos"></tbody>
                     </table></div>
                     <div class="co-acciones">
-                        <button id="btnCorregirInvalidos" type="button">Guardar correcciones y volver a armar</button>
+                        <button id="btnCorregirInvalidos" type="button">Guardar lo marcado y volver a armar</button>
                         <span id="estadoInvalidos" class="co-estado" role="status"></span>
                     </div>
                 </div>
@@ -242,6 +239,6 @@
 </main>
 <script src="../js/session.js?v=887ddef4f1"></script>
 <script src="../js/app_layout.js?v=fd88ce57c0"></script>
-<script src="../js/correos.js?v=ef7a4be157"></script>
+<script src="../js/correos.js?v=15fd628884"></script>
 </body>
 </html>
